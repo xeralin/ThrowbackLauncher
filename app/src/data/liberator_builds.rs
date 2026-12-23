@@ -93,6 +93,7 @@ pub static SUPPORT: &[SeasonRow] = &[
     row("Y10S4", "Tenfold Pursuit", &[], "101173381"),
     row("Y11S1", "Silent Hunt", &[], "108519331"),
     row("Y11S2", "System Override", &[], "114706078"),
+    row("Y11S3", "Split Fire", &[], "118144515"),
 ];
 
 fn year(row: &SeasonRow) -> &'static str {
@@ -124,7 +125,7 @@ mod tests {
 
     #[test]
     fn operators_are_locked_from_y8s4_on_until_the_liberator_supports_the_season() {
-        assert!(operators_locked("Y11S3") && operators_locked("Y8S5"));
+        assert!(operators_locked("Y11S4") && operators_locked("Y8S5"));
         assert!(!operators_locked("Y11S2") && !operators_locked("Y8S4"));
         assert!(!operators_locked("Y8S0") && !operators_locked("Y1S0"));
     }
@@ -133,7 +134,7 @@ mod tests {
     fn the_rows_group_into_the_years_one_to_eleven() {
         let numbers: Vec<u32> = years().map(|(year, _)| year.parse().unwrap()).collect();
         assert_eq!(numbers, Vec::from_iter(1..=11));
-        assert_eq!(SUPPORT.len(), 43);
+        assert_eq!(SUPPORT.len(), 44);
     }
 
     #[test]

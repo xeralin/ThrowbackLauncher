@@ -461,6 +461,8 @@ pub static PATCHES: &[Patch] = &[
     Patch { feature: "ApplyOfflinePatch", build: "Y11S1_108519331", branch: "always", addr: 271234048, bytes: &[233, 197, 204, 213, 239, 144, 144] },
     Patch { feature: "ApplyOfflinePatch", build: "Y11S2_114706078", branch: "always", addr: 32970, bytes: &[129, 250, 17, 1, 0, 0, 117, 6, 184, 1, 0, 0, 0, 195, 65, 86, 72, 131, 236, 48, 233, 115, 33, 163, 13] },
     Patch { feature: "ApplyOfflinePatch", build: "Y11S2_114706078", branch: "always", addr: 228827728, bytes: &[233, 117, 222, 92, 242, 144] },
+    Patch { feature: "ApplyOfflinePatch", build: "Y11S3_118144515", branch: "always", addr: 32970, bytes: &[129, 250, 17, 1, 0, 0, 117, 6, 184, 1, 0, 0, 0, 195, 83, 72, 131, 236, 32, 233, 115, 137, 215, 15] },
+    Patch { feature: "ApplyOfflinePatch", build: "Y11S3_118144515", branch: "always", addr: 265816656, bytes: &[233, 117, 118, 40, 240] },
     Patch { feature: "SetDisableAI", build: "Y1S0_8194013", branch: "enable", addr: 14665040, bytes: &[195] },
     Patch { feature: "SetDisableAI", build: "Y2S3_11432634", branch: "enable", addr: 21277168, bytes: &[195] },
     Patch { feature: "SetDisableAI", build: "Y3S1_11726982", branch: "enable", addr: 23994896, bytes: &[195] },

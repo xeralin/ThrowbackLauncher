@@ -877,13 +877,20 @@ mod tests {
         let paths = Paths::new(dir.path().join("asset"), dir.path().join("data"));
         fs::create_dir_all(&paths.data_root).unwrap();
         fs::write(paths.settings_file(), "[settings]\ndiscord_rpc = false\n").unwrap();
+        let mut downloads = manifest::downloads();
+        let next = manifest::Download {
+            key: "Y11S4_Next".into(),
+            label: "Y11S4 Next".into(),
+            ..downloads.last().unwrap().clone()
+        };
+        downloads.push(next);
         cx.update(|cx| {
             crate::init(cx);
             let store = Store::load(&paths).unwrap();
-            Launcher::new(paths.clone(), store, manifest::downloads()).init(cx);
+            Launcher::new(paths.clone(), store, downloads).init(cx);
         });
         let (page, cx) =
-            cx.add_window_view(|_, cx| SeasonPage::new("Y11S3_SplitFire", false, cx).unwrap());
+            cx.add_window_view(|_, cx| SeasonPage::new("Y11S4_Next", false, cx).unwrap());
         page.update_in(cx, |page, window, cx| page.act(Act::Download, window, cx));
         let warned = page.read_with(cx, |page, cx| {
             let queued = page.launcher.read(cx).download.queue().count();
