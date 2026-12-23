@@ -9,6 +9,7 @@ pub mod liberator;
 pub mod log;
 pub mod manifest;
 pub mod migrate;
+pub mod multiplayer;
 pub mod nyan;
 pub mod pe;
 pub mod playtime;
@@ -23,6 +24,8 @@ pub mod shears;
 #[cfg(windows)]
 mod shortcut;
 pub mod steam;
+#[cfg(windows)]
+pub mod tap;
 pub mod throwbackloader;
 pub mod update;
 pub mod winspawn;

@@ -7,6 +7,7 @@ use gpui::{
 use crate::ui::motion::{self, EASE_OUT, SLOW, sub};
 use crate::ui::theme::{BLACK, BORDER, SURFACE_2, TEXT, Theme, shadow};
 
+pub const SWITCH: f32 = 34.;
 const TRAVEL: f32 = 16.;
 const KNOB: f32 = 10.;
 const INSET: f32 = 3.;
@@ -20,6 +21,7 @@ pub fn switch(
     cx: &mut App,
 ) -> Stateful<Div> {
     let id = id.into();
+    let named = id.to_string();
     let theme = Theme::get(cx);
     let (action, deep, knob_on) = (theme.action, theme.action_deep, theme.action_text);
     let hover = motion::hover(&id, SLOW, window, cx);
@@ -46,13 +48,14 @@ pub fn switch(
     div()
         .id(id)
         .flex_none()
-        .w(px(34.))
+        .w(px(SWITCH))
         .h(px(18.))
         .rounded(px(6.))
         .border_1()
         .border_color(BORDER.mix(action, on).solid())
         .bg(fill.solid())
         .map(|element| hover.follow(element))
+        .debug_selector(move || named)
         .on_click(move |_, window, cx| on_change(!checked, window, cx))
         .child(if checked {
             knob.right(px(INSET + TRAVEL * (1. - on)))

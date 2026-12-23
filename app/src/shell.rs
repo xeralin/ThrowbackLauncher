@@ -17,6 +17,7 @@ use crate::notices;
 use crate::pages::download::DownloadPage;
 use crate::pages::home::HomePage;
 use crate::pages::liberator::{LiberatorPage, loading_ring};
+use crate::pages::multiplayer::MultiplayerPage;
 use crate::pages::season::SeasonPage;
 use crate::pages::settings::SettingsPage;
 use crate::pages::updates::UpdatesPage;
@@ -43,6 +44,11 @@ fn badge(page: Page, cx: &App) -> usize {
     let launcher = Launcher::handle(cx).read(cx);
     match page {
         Page::Updates => launcher.update.pending().len(),
+        Page::Multiplayer => {
+            let networks = launcher.multiplayer.view().networks.iter();
+            let hosted = networks.filter_map(|network| network.hosted.as_ref());
+            hosted.map(|hosted| hosted.applicants.len()).sum()
+        }
         _ => 0,
     }
 }
@@ -55,6 +61,7 @@ pub enum Page {
     Liberator,
     Settings,
     Updates,
+    Multiplayer,
 }
 
 impl Page {
@@ -65,6 +72,7 @@ impl Page {
             Page::Liberator => "Liberator",
             Page::Settings => "Settings",
             Page::Updates => "Updates",
+            Page::Multiplayer => "Multiplayer",
         }
     }
 }
@@ -91,7 +99,14 @@ const NAV: [(&str, &[Option<Page>]); 3] = [
             Some(Page::Liberator),
         ],
     ),
-    ("System", &[Some(Page::Settings), Some(Page::Updates)]),
+    (
+        "System",
+        &[
+            Some(Page::Multiplayer),
+            Some(Page::Settings),
+            Some(Page::Updates),
+        ],
+    ),
     ("Help", &[None]),
 ];
 
@@ -128,7 +143,7 @@ pub struct Shell {
     root_focus: FocusHandle,
     modals: Entity<Modals>,
     _subscriptions: [Subscription; 3],
-    _notices: [Subscription; 7],
+    _notices: [Subscription; 8],
 }
 
 struct ShellHandle(WeakEntity<Shell>);
@@ -304,6 +319,14 @@ impl Shell {
                 let view = updates.clone().into();
                 let tools: Tools = Box::new(move |window, cx| {
                     updates.update(cx, |updates, cx| updates.tools(window, cx))
+                });
+                (view, Some(tools))
+            }
+            Page::Multiplayer => {
+                let multiplayer = cx.new(|cx| MultiplayerPage::new(window, cx));
+                let view = multiplayer.clone().into();
+                let tools: Tools = Box::new(move |window, cx| {
+                    multiplayer.update(cx, |multiplayer, cx| multiplayer.tools(window, cx))
                 });
                 (view, Some(tools))
             }
@@ -1134,5 +1157,42 @@ mod tests {
         );
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some(USERNAME_EMPTY));
+    }
+
+    #[gpui::test]
+    fn cancelling_the_multiplayer_question_goes_home(cx: &mut TestAppContext) {
+        let (bench, cx) = bench(cx, "", None);
+        cx.update(|window, cx| navigate(Page::Multiplayer, window, cx));
+        draw(cx);
+        let cancel = cx.debug_bounds("Cancel").unwrap().center();
+        cx.simulate_click(cancel, Modifiers::default());
+        draw(cx);
+        assert!(
+            bench
+                .shell
+                .read_with(cx, |shell, _| shell.page == Page::Home)
+        );
+    }
+
+    #[cfg(feature = "qa")]
+    #[gpui::test]
+    fn open_join_requests_count_beside_multiplayer(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path().join("asset"), dir.path().join("data"));
+        std::fs::create_dir_all(&paths.data_root).unwrap();
+        std::fs::write(
+            paths.settings_file(),
+            "[settings]\nreduce_motion = true\ndiscord_rpc = false\n",
+        )
+        .unwrap();
+        let store = Settings::load(&paths).unwrap();
+        cx.update(|cx| {
+            crate::init(cx);
+            let mut launcher = Launcher::new(paths, store, Vec::new());
+            launcher.stage_multiplayer("own=2,applicants=1,elsewhere=1,accepted=1");
+            launcher.init(cx);
+        });
+        let counted = cx.update(|cx| [Page::Multiplayer, Page::Home].map(|page| badge(page, cx)));
+        assert_eq!(counted, [2, 0]);
     }
 }

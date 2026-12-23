@@ -14,6 +14,10 @@ use crate::ui::theme::{
 };
 use crate::ui::turned::{Pose, REFRESH, glyph};
 
+const GLYPH: f32 = 16.;
+const GLYPH_ROOM: f32 = 4.;
+pub const ICON_BUTTON: f32 = GLYPH + 2. * GLYPH_ROOM;
+
 fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -92,7 +96,7 @@ pub fn icon_button(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    glyph_button(id, icon(data, 16.), window, cx).p(px(4.))
+    glyph_button(id, icon(data, GLYPH), window, cx).p(px(GLYPH_ROOM))
 }
 
 pub fn refresh_button(
@@ -106,7 +110,7 @@ pub fn refresh_button(
         turn: motion::spin(id.clone(), serial, window, cx),
         ..Pose::default()
     };
-    glyph_button(id, glyph(&REFRESH, 16., pose), window, cx).p(px(4.))
+    glyph_button(id, glyph(&REFRESH, GLYPH, pose), window, cx).p(px(GLYPH_ROOM))
 }
 
 pub fn stepper_button(
@@ -132,8 +136,8 @@ pub fn copy_button(
     let mark = (*copied.read(cx)).and_then(|at| check_mark(now.duration_since(at), window));
     let rest = if mark.is_some() { 0. } else { 1. };
     let shown = motion::transition(sub(&id, "fade"), rest, SLOW, EASE_IN_OUT, window, cx);
-    glyph_button(id, icon(COPY, 16.).opacity(shown), window, cx)
-        .p(px(4.))
+    glyph_button(id, icon(COPY, GLYPH).opacity(shown), window, cx)
+        .p(px(GLYPH_ROOM))
         .on_click(move |_, window, cx| {
             if copy(window, cx) {
                 let now = cx.background_executor().now();
@@ -143,5 +147,5 @@ pub fn copy_button(
                 });
             }
         })
-        .children(mark.map(|mark| mark.left(px(4.)).top(px(4.))))
+        .children(mark.map(|mark| mark.left(px(GLYPH_ROOM)).top(px(GLYPH_ROOM))))
 }

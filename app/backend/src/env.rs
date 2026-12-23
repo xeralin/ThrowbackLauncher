@@ -344,6 +344,10 @@ impl Paths {
         self.data_root.join("rvpn")
     }
 
+    pub fn multiplayer_file(&self) -> PathBuf {
+        self.data_root.join("multiplayer.toml")
+    }
+
     pub fn wine_dir(&self) -> PathBuf {
         self.bin_dir().join("wine")
     }

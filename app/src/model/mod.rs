@@ -5,6 +5,7 @@ pub mod home;
 pub mod info;
 pub mod launch;
 pub mod liberator;
+pub mod multiplayer;
 pub mod presence;
 pub mod rvpn;
 pub mod settings;
@@ -26,6 +27,7 @@ use home::Home;
 use info::Info;
 use launch::Launch;
 use liberator::Liberator;
+use multiplayer::Multiplayer;
 use rvpn::Rvpn;
 use settings::Settings;
 use shears::Shears;
@@ -56,6 +58,7 @@ pub struct Launcher {
     pub presence: Option<PresenceWorker>,
     pub liberator: Liberator,
     pub rvpn: Rvpn,
+    pub multiplayer: Multiplayer,
     pub update: Updater,
     pub uninstall: Uninstaller,
     pub shears: Shears,
@@ -95,6 +98,7 @@ impl Launcher {
             presence: Some(PresenceWorker::new(downloads.clone())),
             liberator: Liberator::new(paths.clone()),
             rvpn: Rvpn::new(&paths),
+            multiplayer: Multiplayer::new(&paths),
             paths,
             downloads,
             settings,
@@ -120,6 +124,7 @@ impl Launcher {
                 launcher.start_liberator(cx);
             }
             launcher.autorun_rvpn(cx);
+            launcher.resume_multiplayer(cx);
             launcher.load_nyan(cx);
         });
         let mut accent = None;

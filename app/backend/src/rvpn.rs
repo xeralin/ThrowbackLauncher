@@ -7,6 +7,8 @@ use regex::Regex;
 use crate::env::Paths;
 
 pub use host::{Session, ensure_wine, preflight, uninstall};
+#[cfg(target_os = "linux")]
+pub use host::{firewall_close, firewall_open};
 
 const INSTALLER_LIMIT: u64 = 100 << 20;
 
@@ -87,6 +89,7 @@ mod host {
     use crate::log;
 
     const TAP: &str = "radminvpn0";
+    const TAG: &str = "radminvpn";
     const REG_NAME: &str = "rvpn.reg";
     const BUNDLED_FONTS: [&str; 2] = ["OpenSans-Regular.ttf", "OpenSans-Bold.ttf"];
 
@@ -164,23 +167,25 @@ mod host {
 
     type Env = HashMap<OsString, OsString>;
 
-    fn firewall_close() -> String {
+    pub fn firewall_close(device: &str, tag: &str) -> String {
         format!(
-            "firewall-cmd --zone=trusted --remove-interface={TAP}; \
+            "firewall-cmd --zone=trusted --remove-interface={device}; \
              {NFT_INPUT_CHAINS} | while read -r f t c; do nft -a list chain $f $t $c | \
-             sed -n 's/.*\"radminvpn\" # handle //p' | while read -r h; do \
+             sed -n 's/.*\"{tag}\" # handle //p' | while read -r h; do \
              nft delete rule $f $t $c handle $h; done; done; \
-             iptables -D INPUT -i {TAP} -j ACCEPT; ip6tables -D INPUT -i {TAP} -j ACCEPT"
+             iptables -D INPUT -i {device} -j ACCEPT; ip6tables -D INPUT -i {device} -j ACCEPT"
         )
     }
 
-    fn firewall_open() -> String {
+    pub fn firewall_open(device: &str, tag: &str) -> String {
         format!(
-            "if firewall-cmd --state; then firewall-cmd --zone=trusted --change-interface={TAP}; \
+            "if firewall-cmd --state; then \
+             firewall-cmd --zone=trusted --change-interface={device}; \
              else {NFT_INPUT_CHAINS} | while read -r f t c; do \
-             nft insert rule $f $t $c iifname {TAP} accept comment radminvpn; done; \
+             nft insert rule $f $t $c iifname {device} accept comment {tag}; done; \
              command -v nft && iptables --version | grep -q nf_tables || \
-             {{ iptables -I INPUT -i {TAP} -j ACCEPT; ip6tables -I INPUT -i {TAP} -j ACCEPT; }}; fi"
+             {{ iptables -I INPUT -i {device} -j ACCEPT; \
+             ip6tables -I INPUT -i {device} -j ACCEPT; }}; fi"
         )
     }
 
@@ -198,8 +203,8 @@ mod host {
             format!("sysctl -w net.ipv4.conf.{TAP}.accept_local=1"),
             format!("ip route add 224.0.2.60/32 dev {TAP}"),
             format!("nmcli device set {TAP} managed no"),
-            firewall_close(),
-            firewall_open(),
+            firewall_close(TAP, TAG),
+            firewall_open(TAP, TAG),
         ]
         .join("; ")
     }
@@ -216,7 +221,7 @@ mod host {
     }
 
     fn teardown_script() -> String {
-        format!("ip link delete {TAP}; {}", firewall_close())
+        format!("ip link delete {TAP}; {}", firewall_close(TAP, TAG))
     }
 
     fn netsh_script(line: &str) -> Option<String> {
@@ -868,7 +873,7 @@ mod host {
 
     impl Root {
         fn open(&self) -> io::Result<()> {
-            self.start(Command::new("pkexec").args(["sh", "-c", ROOT_LOOP]))
+            self.start(Command::new("pkexec").args(["/bin/sh", "-c", ROOT_LOOP]))
         }
 
         fn start(&self, command: &mut Command) -> io::Result<()> {
@@ -1515,8 +1520,8 @@ exec sleep 600"#;
 
         #[test]
         fn firewall_scripts_open_and_close_the_tap() {
-            assert_eq!(firewall_close(), CLOSE);
-            assert_eq!(firewall_open(), OPEN);
+            assert_eq!(firewall_close(TAP, TAG), CLOSE);
+            assert_eq!(firewall_open(TAP, TAG), OPEN);
             assert_eq!(
                 teardown_script(),
                 format!("ip link delete radminvpn0; {CLOSE}")

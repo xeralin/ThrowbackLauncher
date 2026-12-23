@@ -27,6 +27,7 @@ pub fn run(paths: &Paths) {
     let _ = unlink(&desktop_shortcut());
     let _ = winreg::HKCU.delete_subkey(UNINSTALL_KEY);
     let _ = crate::depot::wipe_depot_token();
+    crate::tap::remove();
     if let Err(error) = system::hand_off(&paths.data_root) {
         crate::log::fail("Uninstall helper failed to start", format!("{error:#}"));
     }

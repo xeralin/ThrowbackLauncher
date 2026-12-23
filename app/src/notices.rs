@@ -5,6 +5,7 @@ use crate::model::cheatengine::CheatEngineEvent;
 use crate::model::download::{DownloadEvent, Outcome};
 use crate::model::launch::LaunchEvent;
 use crate::model::liberator::LiberatorEvent;
+use crate::model::multiplayer::MultiplayerEvent;
 use crate::model::rvpn::RvpnEvent;
 use crate::model::settings::SettingsEvent;
 use crate::model::update::UpdateEvent;
@@ -37,6 +38,10 @@ fn attached(event: &LiberatorEvent) -> Option<Notice> {
 }
 
 fn bridged(RvpnEvent::Error(message): &RvpnEvent) -> Option<Notice> {
+    plain(message.clone())
+}
+
+fn networked(MultiplayerEvent::Error(message): &MultiplayerEvent) -> Option<Notice> {
     plain(message.clone())
 }
 
@@ -101,10 +106,11 @@ where
     })
 }
 
-pub fn watch(launcher: &Entity<Launcher>, cx: &mut App) -> [Subscription; 7] {
+pub fn watch(launcher: &Entity<Launcher>, cx: &mut App) -> [Subscription; 8] {
     [
         announce(launcher, attached, cx),
         announce(launcher, bridged, cx),
+        announce(launcher, networked, cx),
         announce(launcher, trained, cx),
         announce(launcher, rejected, cx),
         announce(launcher, downloaded, cx),
@@ -127,6 +133,12 @@ mod tests {
 
     fn text(content: &str) -> Option<(String, Option<&'static str>)> {
         Some((content.to_owned(), None))
+    }
+
+    #[test]
+    fn multiplayer_errors_pass_through() {
+        let error = MultiplayerEvent::Error("Network is full".into());
+        assert_eq!(shown(networked(&error)), text("Network is full"));
     }
 
     #[test]

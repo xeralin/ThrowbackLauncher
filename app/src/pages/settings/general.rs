@@ -11,7 +11,7 @@ use gpui::{
     prelude::FluentBuilder,
 };
 
-use super::{SettingsPage, column, section, sections};
+use super::SettingsPage;
 use crate::model::Launcher;
 use crate::model::rvpn::State;
 use crate::model::settings::{Library, SettingsEvent};
@@ -21,8 +21,9 @@ use crate::ui::hint::hint;
 use crate::ui::icon::{BOOKMARK, BOOKMARK_FILLED, FOLDER, REMOVE, icon};
 use crate::ui::input::FIELD_PAD;
 use crate::ui::kit::{
-    STATUS_ICON, chip, disable, field, label, list_row, note, note_external, note_link, ring, row,
-    save_check, tip, truncate, version_chip,
+    FIELD_WIDTH, STATUS_ICON, chip, column, column_count, disable, field, label, list_row, note,
+    note_external, note_link, ring, row, save_check, section, sections, tip, truncate,
+    version_chip,
 };
 use crate::ui::modal::{Modal, picker_row};
 use crate::ui::motion::{self, FAST};
@@ -32,7 +33,6 @@ use crate::ui::switch::switch;
 use crate::ui::theme::{BORDER, REM, TEXT_MUTED, Theme};
 
 const RADMIN_VPN_URL: &str = "https://radmin-vpn.com/";
-const FIELD_WIDTH: f32 = 230.;
 
 #[derive(Clone, Copy)]
 enum Dialog {
@@ -594,7 +594,7 @@ impl General {
             ))
             .child(section(self.library_rows(launcher, window, cx)));
         div()
-            .child(sections(viewport).child(left).child(right))
+            .child(sections(column_count(viewport)).child(left).child(right))
             .children(self.dialog(launcher, window, cx))
     }
 }

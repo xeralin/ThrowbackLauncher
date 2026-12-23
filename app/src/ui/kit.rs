@@ -25,6 +25,7 @@ pub const NAV_BREAKPOINT: f32 = 900.;
 pub const TOAST: usize = 3;
 pub const STATUS_ICON: f32 = 18.;
 pub const STATUS_GAP: f32 = 10.;
+pub const FIELD_WIDTH: f32 = 230.;
 const FADE_EDGE: f32 = 28.;
 const SAVE_CHECK: Duration = Duration::from_millis(1400);
 
@@ -43,9 +44,13 @@ fn cover(control: &mut Stateful<Div>) -> Div {
         .occlude()
 }
 
-pub fn disable(mut control: Stateful<Div>) -> Stateful<Div> {
+pub fn inert(mut control: Stateful<Div>) -> Stateful<Div> {
     let cover = cover(&mut control).cursor(CursorStyle::OperationNotAllowed);
-    control.opacity(0.4).child(cover)
+    control.child(cover)
+}
+
+pub fn disable(control: Stateful<Div>) -> Stateful<Div> {
+    inert(control).opacity(0.4)
 }
 
 pub fn busy(mut control: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
@@ -107,6 +112,22 @@ pub fn panel() -> Div {
         .bg(SURFACE.solid())
 }
 
+pub fn section(rows: impl IntoIterator<Item = Div>) -> Div {
+    let mut list = panel();
+    for (index, row) in rows.into_iter().enumerate() {
+        list = list.child(
+            div()
+                .px(px(16.))
+                .py(px(8.))
+                .when(index > 0, |cell| {
+                    cell.border_t_1().border_color(BORDER.solid())
+                })
+                .child(row),
+        );
+    }
+    list
+}
+
 pub fn icon_box() -> Div {
     div()
         .flex()
@@ -120,6 +141,24 @@ pub fn icon_box() -> Div {
         .pr(px(0.075 * REM))
 }
 
+pub fn sections(columns: u16) -> Div {
+    div()
+        .grid()
+        .grid_cols(columns)
+        .gap(px(16.))
+        .max_w(px(1160.))
+        .items_start()
+}
+
+pub fn column_count(viewport: f32) -> u16 {
+    const BREAKPOINT: f32 = 1200.;
+    if viewport >= BREAKPOINT { 2 } else { 1 }
+}
+
+pub fn column() -> Div {
+    div().flex().flex_col().gap(px(16.))
+}
+
 pub fn row() -> Div {
     div()
         .flex()
@@ -129,16 +168,16 @@ pub fn row() -> Div {
         .min_h(px(32.))
 }
 
-pub fn heading(label: &'static str) -> Div {
+pub fn heading(label: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
         .top(px(1.))
         .face(FONT_DISPLAY_BOLD, 1.05 * REM)
         .text_color(TEXT.solid())
-        .child(label)
+        .child(label.into())
 }
 
-pub fn label(heading_text: &'static str) -> Div {
+pub fn label(heading_text: impl Into<SharedString>) -> Div {
     div()
         .flex()
         .flex_none()
@@ -186,6 +225,16 @@ pub fn label_chip(content: impl Into<SharedString>) -> Div {
         .py(px(2.))
         .text_color(TEXT_MUTED.solid())
         .child(content.into())
+}
+
+pub fn table_cell(index: usize) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .min_h(px(32.))
+        .px(px(0.6 * REM))
+        .border_color(BORDER.solid())
+        .when(index > 0, |cell| cell.border_t_1())
 }
 
 pub fn box_text(content: impl Into<SharedString>) -> Div {

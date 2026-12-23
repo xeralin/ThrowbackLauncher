@@ -7,13 +7,14 @@ use gpui::{
     App, Context, Div, Entity, ParentElement, StatefulInteractiveElement, Styled, Window, div,
 };
 
-use super::{SettingsPage, column, section, sections};
+use super::SettingsPage;
+use crate::ui::kit::{column, column_count, sections};
 use backend::settings::{Color, Flag};
 
 use crate::model::Launcher;
 use crate::ui::accent::{self, HUE_MAX, TRACK_STOPS};
 use crate::ui::button::secondary;
-use crate::ui::kit::{heading, label, row};
+use crate::ui::kit::{heading, label, row, section};
 use crate::ui::setting::HexSetting;
 use crate::ui::slider::{Range, slider};
 use crate::ui::stepper::level_stepper;
@@ -333,7 +334,7 @@ impl Appearance {
             .gap(px(16.))
             .child(cell().child(heading("Background")))
             .child(picks().child(tones).child(typed));
-        sections(viewport)
+        sections(column_count(viewport))
             .child(
                 column()
                     .child(section([bar_row]))

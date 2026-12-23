@@ -12,7 +12,7 @@ use crate::env::{
 };
 use crate::log::fail;
 
-const DEFAULT_USERNAME: &str = "ThrowbackUser";
+pub(crate) const DEFAULT_USERNAME: &str = "ThrowbackUser";
 
 const DEFAULT_MAX_DOWNLOADS: u32 = 25;
 const DEFAULT_SCALE: u32 = 100;
@@ -27,6 +27,7 @@ pub enum Flag {
     LiberatorEnabled,
     RvpnAutorun,
     BarNyan,
+    MultiplayerEnabled,
 }
 
 impl Flag {
@@ -38,6 +39,7 @@ impl Flag {
             Flag::LiberatorEnabled => "liberator_enabled",
             Flag::RvpnAutorun => "rvpn_autorun",
             Flag::BarNyan => "bar_nyan",
+            Flag::MultiplayerEnabled => "multiplayer_enabled",
         }
     }
 

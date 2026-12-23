@@ -316,6 +316,9 @@ impl TextInput {
     fn replace(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         let mut text = text.replace(['\r', '\n'], " ");
         if let Some(limit) = self.hooks.max_length {
+            if let Some(filter) = &self.hooks.filter {
+                text = filter(&text);
+            }
             let kept = self.content.chars().count() - self.content[range.clone()].chars().count();
             text = text.chars().take(limit.saturating_sub(kept)).collect();
         }
@@ -1050,6 +1053,19 @@ mod tests {
         cx.simulate_keystrokes("ctrl-a");
         cx.simulate_input("line\nbreak and more text");
         assert_eq!(state(&input, cx).0, "line break a");
+    }
+
+    #[gpui::test]
+    fn a_filtered_paste_keeps_as_much_as_the_limit_allows(cx: &mut TestAppContext) {
+        let (input, cx) = probe("Friday Night LAN 2 and more", cx);
+        enter(&input, cx);
+        cx.simulate_keystrokes("ctrl-a ctrl-x");
+        input.update(cx, |input, _| {
+            input.hooks.max_length = Some(16);
+            input.hooks.filter = Some(Rc::new(clean_username));
+        });
+        cx.simulate_keystrokes("ctrl-v");
+        assert_eq!(state(&input, cx).0, "FridayNightLAN2a");
     }
 
     #[gpui::test]

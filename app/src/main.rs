@@ -169,6 +169,10 @@ fn main() {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     #[cfg(windows)]
+    if let Some(code) = backend::tap::elevated(&args) {
+        std::process::exit(code);
+    }
+    #[cfg(windows)]
     if backend::self_uninstall::remove_installation(&args) {
         return;
     }
@@ -231,6 +235,7 @@ fn main() {
                 launcher.stop_presence();
                 launcher.save_playtime(cx);
                 launcher.rvpn.shutdown();
+                launcher.multiplayer.shutdown();
             });
             async {}
         })

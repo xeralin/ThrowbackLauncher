@@ -6,10 +6,10 @@ use gpui::{
 
 use super::{column_item, Mark};
 use crate::data::liberator_builds::{years, SeasonRow};
-use crate::ui::kit::{box_text, code_chip, panel};
+use crate::ui::kit::{box_text, code_chip, panel, table_cell};
 use crate::ui::prose::{inline, step_box, steps, STEP};
 use crate::ui::scroll::scroll;
-use crate::ui::theme::{Typeface, BORDER, FONT_BODY, REM, TEXT_MUTED};
+use crate::ui::theme::{Typeface, FONT_BODY, REM, TEXT_MUTED};
 
 const GUIDE: [&str; 3] = [
     "Create a local custom game",
@@ -18,7 +18,6 @@ const GUIDE: [&str; 3] = [
 ];
 const GAP: f32 = 16.;
 const BELOW: f32 = 20.;
-const ROW: f32 = 32.;
 const EVENT: f32 = 0.78 * REM;
 const EVENT_LINE: f32 = 20.;
 const EVENT_PAD: f32 = 6.;
@@ -27,15 +26,7 @@ fn season_rows(rows: &'static [SeasonRow]) -> Div {
     let events = rows.iter().any(|row| !row.events.is_empty());
     let mut grid = div().grid().grid_cols_max_content(2 + u16::from(events));
     for (index, row) in rows.iter().enumerate() {
-        let cell = || {
-            div()
-                .flex()
-                .items_center()
-                .min_h(px(ROW))
-                .px(px(0.6 * REM))
-                .border_color(BORDER.solid())
-                .when(index > 0, |cell| cell.border_t_1())
-        };
+        let cell = || table_cell(index);
         let name = format!("{} {}", row.season, row.operation);
         grid = grid
             .child(cell().border_r_1().child(box_text(name)))

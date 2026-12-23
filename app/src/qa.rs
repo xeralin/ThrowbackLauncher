@@ -169,6 +169,7 @@ pub fn run_from_env() -> bool {
     let page = match std::env::var("TB_QA_PAGE").as_deref() {
         Ok("download") => Page::Download,
         Ok("liberator") => Page::Liberator,
+        Ok("multiplayer") => Page::Multiplayer,
         Ok("settings") => Page::Settings,
         Ok("updates") => Page::Updates,
         _ => Page::Home,
@@ -188,6 +189,9 @@ pub fn run_from_env() -> bool {
         }
         if let Ok(plan) = std::env::var("TB_QA_RVPN") {
             launcher.rvpn.stage(&plan);
+        }
+        if let Ok(plan) = std::env::var("TB_QA_MULTIPLAYER") {
+            launcher.stage_multiplayer(&plan);
         }
         if let Ok(gif) = std::env::var("TB_QA_NYAN") {
             launcher.stage_nyan(std::fs::read(gif).expect("nyan gif"), cx);
@@ -354,6 +358,11 @@ pub fn run_from_env() -> bool {
                         costs.len()
                     );
                 }
+            }
+            "clip" => {
+                let copied = cx.update(|cx| cx.read_from_clipboard());
+                let text = copied.and_then(|item| item.text());
+                eprintln!("clip: {}", text.unwrap_or_default());
             }
             "shot" => shoot(
                 &mut cx,

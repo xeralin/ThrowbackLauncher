@@ -72,6 +72,12 @@ pub const REMOVE: &[u8] = glyph!(
     "none",
     "M5 3h14l-1.4 15.2a2 2 0 0 1-2 1.8H8.4a2 2 0 0 1-2-1.8Z"
 );
+pub const CHECK: &[u8] = glyph!("none", "M5 13l4 4L19 7");
+pub const PLUS: &[u8] = glyph!("none", "M5 12h14M12 5v14");
+pub const JOIN: &[u8] = glyph!(
+    "none",
+    "M22 7l-8.991 5.727a2 2 0 0 1-2.009 0L2 7M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-16a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2Z"
+);
 pub const CHECK_BOLD: &[u8] = glyph!("none", "M5 13l4 4L19 7", "2.5");
 pub const ERASER: &[u8] = glyph!(
     "none",
@@ -96,6 +102,9 @@ pub const CLOCK: &[u8] = glyph!(
     "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0zM12 6v6l4 2"
 );
 pub const UNLOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="13" height="10" rx="1.5" fill="#000"/><path d="M12.5 10V6a3.75 3.75 0 0 1 7.5 0v2" stroke-width="2.5"/></svg>"##;
+pub const LOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="13" height="10" rx="1.5" fill="#000"/><path d="M5.75 10V6a3.75 3.75 0 0 1 7.5 0v4" stroke-width="2.5"/></svg>"##;
+pub const GLOBE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M2.5 12h19"/></svg>"##;
+pub const GLOBE_OFF: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M2.5 12h19M4 20 20 4"/></svg>"##;
 pub const WARNING: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3z"/><path d="M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3zM11 9a1 1 0 0 1 2 0v4a1 1 0 0 1-2 0zM13 17a1 1 0 0 1-2 0 1 1 0 0 1 2 0z" fill="#000" fill-rule="evenodd" stroke="none"/></svg>"##;
 
 pub fn icon(data: &'static [u8], size: f32) -> Svg {

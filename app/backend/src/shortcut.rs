@@ -11,10 +11,10 @@ use windows::core::{HSTRING, Interface, Result};
 
 const PATH_CAPACITY: usize = 32_768;
 
-struct Com(bool);
+pub(crate) struct Com(bool);
 
 impl Com {
-    fn init() -> Self {
+    pub(crate) fn init() -> Self {
         Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
     }
 }
