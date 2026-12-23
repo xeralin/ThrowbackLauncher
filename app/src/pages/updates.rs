@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 use std::mem;
 use std::time::{Duration, Instant};
 
@@ -8,8 +8,8 @@ use backend::update::{Component, Failure, Release};
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, Deferred, Div, ElementId, Entity, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Transformation, Window, canvas, div,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder, radians,
+    StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, linear_color_stop,
+    linear_gradient, prelude::FluentBuilder,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -17,8 +17,8 @@ use jiff::tz::TimeZone;
 use crate::model::Launcher;
 use crate::model::update::Updater;
 use crate::notices::RATE_LIMIT;
-use crate::ui::button::{glyph_button, icon_button, primary};
-use crate::ui::icon::{CHEVRON_DOWN, GITHUB, PACKAGE, REFRESH, icon};
+use crate::ui::button::{icon_button, primary, refresh_button};
+use crate::ui::icon::{GITHUB, PACKAGE, icon};
 use crate::ui::kit::{
     disable, external, focus_ring_inside, icon_box, list_row, truncate, version_chip,
 };
@@ -32,12 +32,12 @@ use crate::ui::theme::{
     TEXT_UI, Theme, Typeface, WELL, shadow,
 };
 use crate::ui::toast;
+use crate::ui::turned::{CHEVRON_DOWN, Pose, glyph};
 
 const UPDATE_TOAST: &str = "update";
 const WIDTH: f32 = 600.;
 const PAD_X: f32 = 0.6 * REM;
 const PAD_Y: f32 = 0.45 * REM;
-const SPIN: Duration = Duration::from_millis(500);
 const DIMMED: f32 = 0.55;
 const FILL_EDGE: f32 = 0.002;
 const REVEAL: Duration = Duration::from_millis(350);
@@ -91,19 +91,6 @@ fn release_date(date: &str) -> Option<SharedString> {
     let moment: Timestamp = date.parse().ok()?;
     let local = moment.to_zoned(TimeZone::system());
     Some(local.strftime(DATE_FORMAT).to_string().into())
-}
-
-fn spin(serial: usize, window: &mut Window, cx: &mut App) -> f32 {
-    if serial == 0 {
-        return 0.;
-    }
-    let elapsed = motion::clock(("updates-spin", serial), window, cx);
-    let progress = elapsed.as_secs_f32() / SPIN.as_secs_f32();
-    if progress >= 1. {
-        return 0.;
-    }
-    window.request_animation_frame();
-    TAU * EASE_OUT_CUBIC.at(progress)
 }
 
 fn in_view(bounds: Bounds<Pixels>, window: &Window) -> bool {
@@ -305,10 +292,7 @@ impl UpdatesPage {
 
     pub fn tools(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let busy = self.launcher.read(cx).update.busy();
-        let turn = Transformation::rotate(radians(spin(self.spins, window, cx)));
-        let arrows = icon(REFRESH, 16.).with_transformation(turn);
-        let refresh = glyph_button("updates-refresh", arrows, window, cx)
-            .p(px(4.))
+        let refresh = refresh_button("updates-refresh", self.spins, window, cx)
             .track_focus(&self.refresh.clone().tab_stop(!busy));
         let refresh = if busy {
             disable(refresh)
@@ -488,9 +472,11 @@ impl UpdatesPage {
         if state.shown.is_some() && fade < 1. {
             window.request_animation_frame();
         }
-        let arrow = icon(CHEVRON_DOWN, 14.)
-            .text_color(TEXT_MUTED.solid())
-            .with_transformation(Transformation::rotate(radians(PI * turn)));
+        let pose = Pose {
+            turn: PI * turn,
+            ..Pose::default()
+        };
+        let arrow = glyph(&CHEVRON_DOWN, 14., pose).text_color(TEXT_MUTED.solid());
         let header = div()
             .id(id.clone())
             .flex()

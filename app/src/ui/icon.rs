@@ -23,7 +23,6 @@ pub const INFO: &[u8] = glyph!(
     "none",
     "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0zM12 16v-4M12 8h.01"
 );
-pub const BAR: &[u8] = glyph!("none", "M4 12h16");
 pub const CANCEL: &[u8] = glyph!("none", "M7.5 7.5 16.5 16.5M16.5 7.5 7.5 16.5");
 pub const CROSS: &[u8] = glyph!("none", "M18 6 6 18M6 6l12 12");
 pub const WINDOW_CLOSE: &[u8] = glyph!("none", "M5.5 5.5l13 13M18.5 5.5l-13 13", "1.5");
@@ -44,7 +43,6 @@ pub const COPY: &[u8] = glyph!(
 pub const PROTON: &[u8] = glyph!("none", "m4 17 6-6-6-6M12 19h8");
 pub const CHEVRON_LEFT: &[u8] = glyph!("none", "m15 6-6 6 6 6");
 pub const CHEVRON_RIGHT: &[u8] = glyph!("none", "m9 6 6 6-6 6");
-pub const CHEVRON_DOWN: &[u8] = glyph!("none", "m6 9 6 6 6-6");
 pub const PACKAGE: &[u8] = glyph!(
     "none",
     "M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73zM12 22V12M3.3 7l7.703 4.734a2 2 0 0 0 1.994 0L20.7 7"
@@ -97,8 +95,6 @@ pub const CLOCK: &[u8] = glyph!(
     "none",
     "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0zM12 6v6l4 2"
 );
-pub const RING: &[u8] = glyph!("none", "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z", "3");
-pub const RING_ARC: &[u8] = glyph!("none", "M21 12a9 9 0 0 0-9-9", "3");
 pub const UNLOCK: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="13" height="10" rx="1.5" fill="#000"/><path d="M12.5 10V6a3.75 3.75 0 0 1 7.5 0v2" stroke-width="2.5"/></svg>"##;
 pub const WARNING: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3z"/><path d="M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3zM11 9a1 1 0 0 1 2 0v4a1 1 0 0 1-2 0zM13 17a1 1 0 0 1-2 0 1 1 0 0 1 2 0z" fill="#000" fill-rule="evenodd" stroke="none"/></svg>"##;
 

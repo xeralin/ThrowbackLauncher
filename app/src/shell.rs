@@ -7,8 +7,8 @@ use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, App, AppContext, Context, Div, ElementId, Entity,
     FocusHandle, Global, HighlightStyle, Hsla, InteractiveElement, IntoElement, ParentElement,
     Pixels, Render, RetainAllImageCache, ScrollHandle, SharedString, Size, Stateful,
-    StatefulInteractiveElement, Styled, StyledText, Subscription, Transformation, WeakEntity,
-    Window, div, point, prelude::FluentBuilder, radians, size,
+    StatefulInteractiveElement, Styled, StyledText, Subscription, WeakEntity, Window, div, point,
+    prelude::FluentBuilder, size,
 };
 
 use crate::activity::activity;
@@ -22,7 +22,6 @@ use crate::pages::season::SeasonPage;
 use crate::pages::settings::SettingsPage;
 use crate::pages::updates::UpdatesPage;
 use crate::ui::frame;
-use crate::ui::icon::{BAR, icon};
 use crate::ui::kit::{NAV_BREAKPOINT, external, focus_ring_inside};
 use crate::ui::motion::{self, EASE, EASE_IN_OUT, EASE_OUT_CUBIC, FAST, SLOW};
 use crate::ui::scroll::scroll;
@@ -30,6 +29,7 @@ use crate::ui::theme::{
     BG, BORDER, FONT_BODY, FONT_BODY_MEDIUM, FONT_DISPLAY_BOLD, FONT_MONO_4, FONT_MONO_20, REM,
     SURFACE, SURFACE_2, TEXT, TEXT_LABEL, TEXT_MICRO, TEXT_MUTED, Theme, Typeface, blend, shadow,
 };
+use crate::ui::turned::{BAR, Pose, glyph};
 use crate::ui::{Dismiss, FocusNext, FocusPrevious, modal, toast};
 
 const FAQ_URL: &str = "https://xeralin.github.io/ThrowbackFAQ/";
@@ -510,15 +510,17 @@ impl Shell {
     fn hamburger(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = if self.drawer { 1. } else { 0. };
         let cross = motion::transition("hamburger", open, SLOW, EASE_IN_OUT, window, cx);
-        let bar = |top: f32, turn: f32| {
-            let pose = Transformation::rotate(radians(turn * cross * std::f32::consts::FRAC_PI_4))
-                .with_translation(point(px(0.), px(turn * 3. * cross)));
-            icon(BAR, 24.)
+        let bar = |top: f32, side: f32| {
+            let pose = Pose {
+                turn: side * cross * std::f32::consts::FRAC_PI_4,
+                drop: side * 3. * cross,
+                ..Pose::default()
+            };
+            glyph(&BAR, 24., pose)
                 .absolute()
                 .left(px(5.))
                 .top(px(top))
                 .text_color(TEXT.solid())
-                .with_transformation(pose)
         };
         div()
             .id("hamburger")

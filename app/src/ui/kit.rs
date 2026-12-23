@@ -1,3 +1,4 @@
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::panic::Location;
 use std::time::{Duration, Instant};
 
@@ -5,13 +6,12 @@ use crate::ui::{frame, px};
 use gpui::{
     AbsoluteLength, Anchor, AnyView, App, AppContext, AvailableSpace, Bounds, BoxShadow, Context,
     CursorStyle, Deferred, Div, Element, ElementId, FocusHandle, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,
-    Refineable, Render, ShapedLine, SharedString, Stateful, StatefulInteractiveElement, Style,
-    StyleRefinement, Styled, TextAlign, TextRun, Transformation, Window, anchored, deferred, div,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, PathBuilder,
+    Pixels, Refineable, Render, ShapedLine, SharedString, Stateful, StatefulInteractiveElement,
+    Style, StyleRefinement, Styled, TextAlign, TextRun, Window, anchored, canvas, deferred, div,
     point, prelude::FluentBuilder, size,
 };
 
-use crate::ui::icon::{CHECK_BOLD, icon};
 use crate::ui::motion::{self, EASE, FAST, Hover, sub};
 use crate::ui::scroll::reveal;
 use crate::ui::theme::{
@@ -19,6 +19,7 @@ use crate::ui::theme::{
     NOTICE_LINK_HOVER, NOTICE_TEXT, REM, SUCCESS, SURFACE, SURFACE_2, TEXT, TEXT_LABEL, TEXT_MUTED,
     TEXT_UI, Typeface,
 };
+use crate::ui::turned::{CHECK_BOLD, Pose, glyph};
 
 pub const OVERLAY: usize = 1;
 const PREVIEW: usize = 2;
@@ -79,6 +80,52 @@ pub fn disable(mut control: Stateful<Div>) -> Stateful<Div> {
 pub fn busy(mut control: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let cover = cover(&mut control);
     control.opacity(motion::pulse(window, cx)).child(cover)
+}
+
+pub fn ring(size: f32, window: &mut Window, cx: &mut App) -> Div {
+    let turn = motion::clock("ring", window, cx).as_secs_f32().fract();
+    window.request_animation_frame();
+    let painted = canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| paint_ring(bounds, turn, window),
+    );
+    div()
+        .flex()
+        .flex_none()
+        .size(px(size))
+        .child(painted.size_full())
+}
+
+fn paint_ring(bounds: Bounds<Pixels>, turn: f32, window: &mut Window) {
+    let center = bounds.center();
+    let unit = bounds.size.width / 24.;
+    let (radius, half) = (unit * 9., unit * 1.5);
+    let at =
+        |angle: f32, length: Pixels| center + point(length * angle.cos(), length * angle.sin());
+    let round = |length: Pixels| point(length, length);
+
+    let mut track = PathBuilder::stroke(half * 2.);
+    track.move_to(at(0., radius));
+    track.arc_to(round(radius), Pixels::ZERO, false, true, at(PI, radius));
+    track.arc_to(round(radius), Pixels::ZERO, false, true, at(0., radius));
+    track.close();
+
+    let end = turn * TAU;
+    let start = end - FRAC_PI_2;
+    let (outer, inner) = (radius + half, radius - half);
+    let mut arc = PathBuilder::fill();
+    arc.move_to(at(start, outer));
+    arc.arc_to(round(outer), Pixels::ZERO, false, true, at(end, outer));
+    arc.arc_to(round(half), Pixels::ZERO, false, true, at(end, inner));
+    arc.arc_to(round(inner), Pixels::ZERO, false, false, at(start, inner));
+    arc.arc_to(round(half), Pixels::ZERO, false, true, at(start, outer));
+    arc.close();
+
+    for (path, color) in [(track, BORDER), (arc, TEXT)] {
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color.solid());
+        }
+    }
 }
 
 pub fn panel() -> Div {
@@ -454,9 +501,15 @@ pub fn check_mark(elapsed: Duration, window: &mut Window) -> Option<Div> {
     };
     Some(
         div().absolute().opacity(opacity).child(
-            icon(CHECK_BOLD, 16.)
-                .text_color(SUCCESS.solid())
-                .with_transformation(Transformation::scale(size(scale, scale))),
+            glyph(
+                &CHECK_BOLD,
+                16.,
+                Pose {
+                    scale,
+                    ..Pose::default()
+                },
+            )
+            .text_color(SUCCESS.solid()),
         ),
     )
 }

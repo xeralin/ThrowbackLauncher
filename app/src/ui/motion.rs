@@ -1,8 +1,9 @@
+use std::f32::consts::TAU;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ElementId, Entity, InteractiveElement, MouseButton, ParentElement,
+    App, ElementId, Entity, InteractiveElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div,
 };
 
@@ -20,6 +21,7 @@ pub const FAST: Duration = Duration::from_millis(150);
 pub const SLOW: Duration = Duration::from_millis(200);
 const PULSE: Duration = Duration::from_secs(2);
 const PULSE_EASE: Bezier = Bezier(0.4, 0., 0.6, 1.);
+const SPIN: Duration = Duration::from_millis(500);
 
 impl Bezier {
     fn sample(start: f32, end: f32, t: f32) -> f32 {
@@ -213,6 +215,19 @@ pub fn pulse(window: &mut Window, cx: &mut App) -> f32 {
     window.request_animation_frame();
     let phase = 2. * beat.fract();
     1. - 0.5 * PULSE_EASE.at(if phase < 1. { phase } else { 2. - phase })
+}
+
+pub fn spin(key: impl Into<SharedString>, serial: usize, window: &mut Window, cx: &mut App) -> f32 {
+    if serial == 0 {
+        return 0.;
+    }
+    let elapsed = clock((key.into(), serial), window, cx);
+    let progress = elapsed.as_secs_f32() / SPIN.as_secs_f32();
+    if progress >= 1. {
+        return 0.;
+    }
+    window.request_animation_frame();
+    TAU * EASE_OUT_CUBIC.at(progress)
 }
 
 #[cfg(test)]

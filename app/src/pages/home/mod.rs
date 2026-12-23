@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, DismissEvent, DispatchPhase, Div, ElementId,
     Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Render, RetainAllImageCache, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Transformation, Window, canvas, div, point,
+    StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, point,
     prelude::FluentBuilder, size,
 };
 
@@ -409,8 +409,7 @@ impl HomePage {
         if count == 0 {
             return None;
         }
-        let nudge = point(px(shake(self.erased, window, cx)), px(0.));
-        let eraser = icon(ERASER, 16.).with_transformation(Transformation::translate(nudge));
+        let eraser = icon(ERASER, 16.).left(px(shake(self.erased, window, cx)));
         let tools = icon_box()
             .bg(SURFACE_2.solid())
             .child(

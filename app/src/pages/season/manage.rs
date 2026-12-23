@@ -5,8 +5,7 @@ use backend::env::IS_WINDOWS;
 use backend::settings::Color;
 use gpui::{
     AnyElement, App, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement,
-    Stateful, StatefulInteractiveElement, Styled, Transformation, Window, deferred, div,
-    prelude::FluentBuilder, radians,
+    Stateful, StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder,
 };
 
 use super::SeasonPage;
@@ -16,7 +15,7 @@ use crate::model::Launcher;
 use crate::model::download::{Downloader, State};
 use crate::model::launch::{Installs, Launch, Renderer};
 use crate::ui::button::{copy_button, icon_button, primary, secondary};
-use crate::ui::icon::{CHEVRON_DOWN, CLOCK, FOLDER, PROTON, REMOVE, icon};
+use crate::ui::icon::{CLOCK, FOLDER, PROTON, REMOVE};
 use crate::ui::kit::{OVERLAY, box_text, busy, disable, focus_ring_inside, icon_box, panel};
 use crate::ui::log_box::log_box;
 use crate::ui::motion::{self, EASE_IN_OUT, EASE_OUT, EASE_OUT_CUBIC, FAST, SLOW, sub};
@@ -27,6 +26,7 @@ use crate::ui::theme::{
 };
 use crate::ui::toast;
 use crate::ui::transfer::transfer_bar;
+use crate::ui::turned::{CHEVRON_DOWN, Pose, glyph};
 
 const RENDERER_ARGS: [&str; 2] = ["/vulkan", "/dx11"];
 const OPTION: f32 = 25.;
@@ -385,9 +385,12 @@ impl SeasonPage {
         let turn = motion::transition(sub(&id, "turn"), open, SLOW, EASE_IN_OUT, window, cx);
         let unfold = motion::transition(sub(&id, "unfold"), open, SLOW, EASE_OUT_CUBIC, window, cx);
         let over = motion::hover(&id, SLOW, window, cx).over;
-        let chevron = icon(CHEVRON_DOWN, 14.)
-            .text_color(Theme::get(cx).action_text.solid())
-            .with_transformation(Transformation::rotate(radians(PI * turn)));
+        let pose = Pose {
+            turn: PI * turn,
+            ..Pose::default()
+        };
+        let chevron =
+            glyph(&CHEVRON_DOWN, 14., pose).text_color(Theme::get(cx).action_text.solid());
         let caret = primary(id.clone(), "", window, cx)
             .w(px(24.))
             .px(px(0.))

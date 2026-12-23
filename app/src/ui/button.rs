@@ -2,8 +2,8 @@ use std::time::Instant;
 
 use crate::ui::px;
 use gpui::{
-    App, Div, ElementId, InteractiveElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Svg, Window, div, prelude::FluentBuilder,
+    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use crate::ui::icon::{COPY, icon};
@@ -13,6 +13,7 @@ use crate::ui::scroll::reveal;
 use crate::ui::theme::{
     BORDER, FONT_MONO_8, REM, SURFACE_2, TEXT, TEXT_LABEL, TEXT_MUTED, Theme, Typeface, shadow,
 };
+use crate::ui::turned::{Pose, REFRESH, glyph};
 
 fn button(
     id: impl Into<ElementId>,
@@ -71,7 +72,7 @@ pub fn secondary(
 
 pub fn glyph_button(
     id: impl Into<ElementId>,
-    glyph: Svg,
+    glyph: impl Styled + IntoElement,
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
@@ -97,6 +98,20 @@ pub fn icon_button(
     cx: &mut App,
 ) -> Stateful<Div> {
     glyph_button(id, icon(data, 16.), window, cx).p(px(4.))
+}
+
+pub fn refresh_button(
+    id: impl Into<SharedString>,
+    serial: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let id = id.into();
+    let pose = Pose {
+        turn: motion::spin(id.clone(), serial, window, cx),
+        ..Pose::default()
+    };
+    glyph_button(id, glyph(&REFRESH, 16., pose), window, cx).p(px(4.))
 }
 
 pub fn stepper_button(

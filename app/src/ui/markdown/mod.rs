@@ -7,14 +7,13 @@ use std::time::Duration;
 use crate::ui::px;
 use gpui::{
     App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, Stateful,
-    StatefulInteractiveElement, Styled, Transformation, Window, div, prelude::FluentBuilder,
-    radians, relative,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative,
 };
 
 use parse::{Alert, Align, Inline, Item, Style};
 pub use parse::{Block, parse};
 
-use crate::ui::icon::{CHECK_BOLD, CHEVRON_RIGHT, icon};
+use crate::ui::icon::{CHECK_BOLD, icon};
 use crate::ui::kit::link_preview;
 use crate::ui::motion::{self, EASE_OUT};
 use crate::ui::picture;
@@ -25,6 +24,7 @@ use crate::ui::theme::{
     NOTICE_TEXT, REM, SURFACE_2, Srgb, TEXT, TEXT_LABEL, TEXT_MICRO, TEXT_MUTED, TEXT_UI, Theme,
     Tone, Typeface, contrast,
 };
+use crate::ui::turned::{CHEVRON_RIGHT, Pose, glyph};
 
 const LINE: f32 = 20.;
 const HEADINGS: [f32; 6] = [2., 1.5, 1.25, 1., 0.875, 0.85];
@@ -536,7 +536,10 @@ impl Flow {
         let turn = window.with_element_namespace(self.id.clone(), |window| {
             motion::transition(id.clone(), target, FOLD, EASE_OUT, window, cx)
         });
-        let pose = Transformation::rotate(radians(turn * std::f32::consts::FRAC_PI_2));
+        let pose = Pose {
+            turn: turn * std::f32::consts::FRAC_PI_2,
+            ..Pose::default()
+        };
         let title = if summary.text.is_empty() {
             div().child("Details")
         } else {
@@ -555,11 +558,7 @@ impl Flow {
                     cx.notify();
                 });
             })
-            .child(
-                icon(CHEVRON_RIGHT, 14.)
-                    .text_color(TEXT.solid())
-                    .with_transformation(pose),
-            )
+            .child(glyph(&CHEVRON_RIGHT, 14., pose).text_color(TEXT.solid()))
             .child(title);
         let body = unfolded.then(|| {
             let mut inner = Self {
