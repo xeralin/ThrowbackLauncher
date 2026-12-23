@@ -2,6 +2,7 @@ mod builds;
 mod cards;
 mod element;
 mod flash;
+mod gear;
 mod home;
 mod mem;
 mod step;

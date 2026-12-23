@@ -3,6 +3,7 @@ use std::sync::{Mutex, TryLockError};
 
 use super::cards::{self, List};
 use super::element::Element;
+use super::gear::Gear;
 use super::home;
 use super::topbar::TopBar;
 use super::{context, in_image, mem, menu_up, pages};
@@ -12,6 +13,7 @@ struct State {
     running: bool,
     last: (u64, u64),
     top_bar: TopBar,
+    gear: Gear,
     list: Option<List>,
 }
 
@@ -45,6 +47,7 @@ impl State {
             self.top_bar.tabs_frame();
         }
         self.top_bar.labels_frame();
+        self.gear.frame(component);
         if let Some(list) = &self.list {
             list.frame();
         }
@@ -61,6 +64,7 @@ impl State {
         if TopBar::is_bar(component) {
             self.top_bar.bar(component);
         }
+        self.gear.wait(component, root);
         cards::training(root);
         let flash = context().build.flash.as_ref();
         if flash.is_none_or(|flash| !flash.home) {

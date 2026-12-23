@@ -6,10 +6,13 @@ use super::builds::Flash;
 use super::{at, context, mem, ticks};
 
 const AWAY: f32 = 400_000.0;
+const PANEL_BASE: f32 = 80.0;
+const PARENT: u64 = 0x10;
 const NEXT: u64 = 0x18;
 const CHILD: u64 = 0x20;
 const NAME: u64 = 0x90;
 const Y: u64 = 0xD8;
+const SCALE_Y: u64 = 0xD0;
 const SCRIPT: u64 = 0x38;
 const DISPLAY: u64 = 0x80;
 const FLAGS: u64 = 0x1B4;
@@ -29,7 +32,7 @@ pub const TILES: [&str; 8] = [
     "BattlePassTile",
     "HubEventButton",
 ];
-const OFF: [(&str, &str); 15] = [
+const OFF: [(&str, &str); 16] = [
     ("friendstoggle", "friendCtner"),
     ("__id0_", "friendCtner"),
     ("uplay", "root1"),
@@ -45,6 +48,7 @@ const OFF: [(&str, &str); 15] = [
     ("clearanceProgressBar", "header"),
     ("partyBtnOver", "header"),
     ("instance8", "header"),
+    ("dataCenterContainer", "optionsOverlay"),
 ];
 
 static TILES_UP: AtomicU32 = AtomicU32::new(0);
@@ -97,6 +101,10 @@ impl Node {
         read.then_some(Name { bytes, len })
     }
 
+    fn named(self, name: &str) -> bool {
+        self.name().is_some_and(|own| own.is(name))
+    }
+
     fn children(self, most: usize) -> impl Iterator<Item = Node> {
         let mut next = self.link(CHILD);
         core::iter::from_fn(move || {
@@ -109,8 +117,35 @@ impl Node {
         .take(most)
     }
 
+    fn child(self, name: &str) -> Option<Node> {
+        self.children(40).find(|child| child.named(name))
+    }
+
     fn y(self) -> Option<f32> {
         mem::read(self.0 + Y)
+    }
+
+    fn fit(self) -> Option<()> {
+        let back = self.child("back")?;
+        let list = self.link(PARENT).child("list")?;
+        let entries = list.children(1).next()?;
+        let (count, low, high) = entries
+            .children(8)
+            .filter_map(Node::y)
+            .fold((0, f32::MAX, f32::MIN), |(count, low, high), y| {
+                (count + 1, low.min(y), high.max(y))
+            });
+        if count < 2 || high <= low {
+            return None;
+        }
+        let spacing = (high - low) / (count - 1) as f32;
+        let bottom = list.y()? + entries.y()? + high + spacing;
+        let scale = (bottom - self.y()? - back.y()?) / PANEL_BASE;
+        if mem::read::<f32>(back.0 + SCALE_Y) != Some(scale) {
+            mem::write(back.0 + SCALE_Y, scale);
+            mem::set(back.0 + FLAGS, DIRTY);
+        }
+        Some(())
     }
 }
 
@@ -136,6 +171,10 @@ impl Walk {
     }
 
     fn keep(&mut self, node: Node, name: &Name, above: &Name) {
+        if name.is("listBg") && above.is("optionsOverlay") {
+            node.fit();
+            return;
+        }
         let tile = TILES.iter().position(|tile| name.is(tile));
         let tab = above.is("tabContainer")
             && name
