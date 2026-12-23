@@ -1,0 +1,25 @@
+[package]
+name = "network"
+edition = "2024"
+
+[dependencies]
+boringtun = { version = "0.7", default-features = false }
+curve25519-dalek = { version = "4", default-features = false }
+ring = { version = "0.17", features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }

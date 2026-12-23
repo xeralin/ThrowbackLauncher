@@ -1,0 +1,6953 @@
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use boringtun::noise::errors::WireGuardError;
+use boringtun::noise::handshake::parse_handshake_anon;
+use boringtun::noise::rate_limiter::RateLimiter;
+use boringtun::noise::{HandshakeInit, Packet, Tunn, TunnResult};
+use boringtun::x25519::{PublicKey, StaticSecret};
+
+use crate::filter::Filter;
+use crate::invite::{Secret, invite};
+use crate::key::{self, Bytes, Identity, Key, Signature, verify};
+use crate::meeting::{Letter, Verdict};
+use crate::message::{self, Message};
+use crate::pack::put;
+use crate::packet::{self, ETHERNET, EVERYONE, Mac, Payload};
+use crate::players::{self, BURIED, NETWORK_LIMIT, NETWORKS, Player, Refusal, Roster, named};
+
+const PACKET_LIMIT: usize = 1500;
+const TUNNEL_OVERHEAD: usize = 32;
+const SEALED: usize = PACKET_LIMIT + TUNNEL_OVERHEAD;
+const BUFFER: usize = SEALED + message::WRAP + TUNNEL_OVERHEAD;
+const BEAT: Duration = Duration::from_secs(1);
+const PATH_SILENCE: Duration = Duration::from_secs(6);
+const EAGER: Duration = Duration::from_secs(15);
+const KNOCK_IDLE: Duration = Duration::from_secs(15);
+const SEARCH_EVERY: Duration = Duration::from_secs(5);
+const LINKS_BEATS: u64 = 3;
+const DIGEST_BEATS: u64 = 5;
+const HELLO_BEATS: u64 = 30;
+const IDLE_BEATS: u64 = 25;
+const IDLE: Duration = Duration::from_secs(IDLE_BEATS);
+const SYNC_PAUSE: Duration = Duration::from_secs(2);
+const SYNC_PATIENCE: u32 = 7;
+const GUEST_LIFE: Duration = Duration::from_secs(60);
+const GUEST_LIMIT: usize = 8;
+const GUEST_PAUSE: Duration = Duration::from_millis(500);
+const REQUESTS: usize = 10;
+const PUNCH_LIFE: Duration = Duration::from_secs(60);
+pub const JOIN_PATIENCE: Duration = Duration::from_secs(120);
+const JOIN_REPLY: Duration = Duration::from_secs(5);
+const CANDIDATE_LIMIT: usize = 8;
+const WITNESSES: usize = 2;
+const PUNCHES: usize = 2;
+const PUNCH_TARGETS: usize = 3;
+const DECLINED_LIMIT: usize = 64;
+const RELAY_BUDGET: u32 = 2000;
+const LIST_BUDGET: u32 = (NETWORKS + BURIED) as u32;
+const NAME_BUDGET: u32 = 1;
+const HANDSHAKE_LIMIT: u64 = 400;
+const GUEST_HANDSHAKES: u64 = 8;
+const SOURCE_LIMIT: u32 = 20;
+const SOURCE_SEATS: usize = GUEST_LIMIT / 2;
+const SOURCES: usize = 1024;
+const PUNCH: [u8; 9] = [0x80; 9];
+const GUESTS: u32 = 0x4000;
+const JOINING: u32 = 0x7fff;
+const INVITE_CONTEXT: &[u8] = b"throwback network invite";
+const JOIN_CONTEXT: &[u8] = b"throwback network join";
+const PING_CONTEXT: &[u8] = b"throwback network ping";
+const VERDICT_CONTEXT: &[u8] = b"throwback network verdict";
+const RENEW_CONTEXT: &[u8] = b"throwback network renew";
+const INDEX_CONTEXT: &[u8] = b"throwback network index";
+
+pub trait Wire {
+    fn send(&mut self, to: SocketAddr, datagram: &[u8]);
+    fn deliver(&mut self, frame: &[u8]);
+}
+
+pub type Known = Vec<(Key, Vec<SocketAddr>)>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Applicant {
+    pub identity: Key,
+    pub name: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Event {
+    Roster(Key),
+    Path(Key, SocketAddr),
+    Refused(Refusal),
+    TimedOut,
+    Removed(Key),
+    Reply([u8; 32], Verdict),
+    Chain(Key),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Link {
+    Offline,
+    Direct,
+    Relayed,
+    Blocked,
+    Apart,
+}
+
+#[derive(Clone, Copy)]
+enum Path {
+    Direct(SocketAddr),
+    Via(Ipv4Addr),
+}
+
+pub struct Core {
+    identity: Identity,
+    secret: StaticSecret,
+    public: PublicKey,
+    name: String,
+    hardware: Mac,
+    rosters: Vec<Roster>,
+    resting: Vec<Roster>,
+    buried: Vec<Roster>,
+    hosting: Vec<Hosting>,
+    address: Ipv4Addr,
+    known: Known,
+    peers: Vec<Option<Peer>>,
+    filter: Filter,
+    shared: Vec<SocketAddr>,
+    seen: Vec<(Key, SocketAddr)>,
+    seed: [u8; 32],
+    mask: u32,
+    guard: Arc<RateLimiter>,
+    sources: HashMap<(bool, IpAddr), u32>,
+    guests: [Option<Guest>; GUEST_LIMIT],
+    punches: Vec<Punch>,
+    joining: Option<Joining>,
+    farewells: Vec<(Key, Key)>,
+    serial: u64,
+    round: u64,
+    beat: Option<Instant>,
+    beats: u64,
+    events: Vec<Event>,
+}
+
+struct Peer {
+    player: Key,
+    address: Ipv4Addr,
+    public: Key,
+    tunnel: Tunn,
+    candidates: Vec<SocketAddr>,
+    shared: Vec<SocketAddr>,
+    direct: Option<SocketAddr>,
+    asked: Option<Instant>,
+    relay: Option<Ipv4Addr>,
+    relayed: bool,
+    trial: Instant,
+    eager: Instant,
+    knocked: Option<Instant>,
+    probed: Option<Instant>,
+    searched: Option<Instant>,
+    played: Option<Instant>,
+    apart: bool,
+    told: bool,
+    gone: bool,
+    ping: u64,
+    links: Vec<Ipv4Addr>,
+    reported: Vec<Ipv4Addr>,
+    backoffs: Vec<Backoff>,
+    relays: Budget,
+    lists: Budget,
+    names: Budget,
+}
+
+struct Backoff {
+    network: Key,
+    synced: Option<Instant>,
+    stale: u32,
+    shown: Option<[u8; 32]>,
+}
+
+struct Guest {
+    public: [u8; 32],
+    tunnel: Tunn,
+    from: SocketAddr,
+    opening: Vec<u8>,
+    notice: bool,
+    lease: Instant,
+    served: Option<Instant>,
+    token: [u8; 32],
+    boot: [u8; 32],
+}
+
+struct Request {
+    applicant: Applicant,
+    guest: [u8; 32],
+    addresses: Vec<SocketAddr>,
+    created: i64,
+    until: Instant,
+    accepted: bool,
+}
+
+struct Punch {
+    network: Key,
+    targets: Vec<SocketAddr>,
+    until: Instant,
+    next: Instant,
+}
+
+struct Hosting {
+    network: Identity,
+    seed: [u8; 32],
+    token: [u8; 32],
+    invite: Secret,
+    boot: StaticSecret,
+    boot_public: PublicKey,
+    boot_guard: Arc<RateLimiter>,
+    requests: Vec<Request>,
+    declined: Vec<Key>,
+}
+
+impl Hosting {
+    fn new(network: Identity, seed: [u8; 32], own: &Key) -> Self {
+        let token = token(&seed, own);
+        let invite = invite(&token, own);
+        let boot = boot(&invite);
+        let boot_public = PublicKey::from(&boot);
+        Self {
+            network,
+            seed,
+            token,
+            invite,
+            boot_guard: Arc::new(RateLimiter::new(&boot_public, GUEST_HANDSHAKES)),
+            boot_public,
+            boot,
+            requests: Vec::new(),
+            declined: Vec::new(),
+        }
+    }
+}
+
+struct Joining {
+    tunnel: Tunn,
+    secret: Secret,
+    throwaway: StaticSecret,
+    guest: [u8; 32],
+    boot: [u8; 32],
+    proof: Signature,
+    candidates: Vec<SocketAddr>,
+    from: Option<SocketAddr>,
+    heard: Option<Instant>,
+    started: Instant,
+    asked: Option<Instant>,
+    request: Vec<u8>,
+    list: Vec<u8>,
+    left: Vec<Key>,
+}
+
+impl Joining {
+    fn vouched(
+        &self,
+        inviter: &Key,
+        token: &[u8; 32],
+        signature: &Signature,
+        decision: &[u8],
+    ) -> bool {
+        let said = ruling(&self.guest, &self.boot, decision);
+        invite(token, inviter) == self.secret && verify(inviter, &said, signature)
+    }
+
+    fn doubt(&mut self, forged: bool) {
+        let Some(from) = self.from.take() else {
+            return;
+        };
+        if forged {
+            self.candidates.retain(|candidate| *candidate != from);
+        }
+        self.heard = None;
+    }
+}
+
+pub(crate) fn token(seed: &[u8; 32], own: &Key) -> [u8; 32] {
+    key::derive(seed, &own.0)
+}
+
+fn ruling(guest: &[u8; 32], boot: &[u8; 32], decision: &[u8]) -> Vec<u8> {
+    [VERDICT_CONTEXT, guest, boot, decision].concat()
+}
+
+pub fn refusal_code(refusal: Refusal) -> u8 {
+    match refusal {
+        Refusal::Full => 1,
+        Refusal::Address => 2,
+        Refusal::Declined => 3,
+        Refusal::Locked => 4,
+    }
+}
+
+pub fn refusal(code: u8) -> Refusal {
+    match code {
+        1 => Refusal::Full,
+        2 => Refusal::Address,
+        4 => Refusal::Locked,
+        _ => Refusal::Declined,
+    }
+}
+
+fn boot(secret: &Secret) -> StaticSecret {
+    StaticSecret::from(key::derive::<32>(secret, INVITE_CONTEXT))
+}
+
+fn transcript(guest: &[u8; 32], boot: &[u8; 32]) -> Vec<u8> {
+    [JOIN_CONTEXT, guest, boot].concat()
+}
+
+fn nonce(seed: &[u8; 32], round: u64, path: Path) -> u64 {
+    let mut data = [PING_CONTEXT, &round.to_be_bytes()].concat();
+    match path {
+        Path::Direct(to) => put(&mut data, to),
+        Path::Via(relay) => data.extend_from_slice(&relay.octets()),
+    }
+    u64::from_be_bytes(key::derive(seed, &data))
+}
+
+type Budget = (Instant, u32);
+
+fn source(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(address) => IpAddr::V6(Ipv6Addr::from_bits(address.to_bits() & !0 << 64)),
+        address => address,
+    }
+}
+
+fn witness(seen: &mut Vec<(Key, SocketAddr)>, player: Key, address: SocketAddr) {
+    match seen.iter_mut().find(|(witness, _)| *witness == player) {
+        Some(entry) => entry.1 = address,
+        None => seen.push((player, address)),
+    }
+}
+
+fn merge(known: &mut Vec<SocketAddr>, fresh: &[SocketAddr]) {
+    for address in fresh.iter().rev() {
+        known.retain(|other| other != address);
+        known.insert(0, *address);
+    }
+    known.truncate(CANDIDATE_LIMIT);
+}
+
+fn offer(known: &mut Vec<SocketAddr>, fresh: &[SocketAddr]) -> bool {
+    let kept = known.len().min(CANDIDATE_LIMIT / 2);
+    let before = known.clone();
+    for address in fresh.iter().take(CANDIDATE_LIMIT - kept).rev() {
+        if !known.contains(address) {
+            known.insert(kept, *address);
+        }
+    }
+    known.truncate(CANDIDATE_LIMIT);
+    known.iter().any(|address| !before.contains(address))
+}
+
+fn seal<'a>(tunnel: &mut Tunn, packet: &[u8], buffer: &'a mut [u8; BUFFER]) -> Option<&'a [u8]> {
+    if packet.len() + TUNNEL_OVERHEAD > BUFFER {
+        return None;
+    }
+    match tunnel.encapsulate(packet, buffer) {
+        TunnResult::WriteToNetwork(sealed) => Some(sealed),
+        _ => None,
+    }
+}
+
+fn drain(
+    tunnel: &mut Tunn,
+    from: IpAddr,
+    datagram: &[u8],
+    buffer: &mut [u8; BUFFER],
+    mut reply: impl FnMut(&[u8]),
+) -> (Option<usize>, bool) {
+    let (mut pending, mut answered) = (datagram, false);
+    loop {
+        match tunnel.decapsulate(Some(from), pending, buffer) {
+            TunnResult::WriteToNetwork(sealed) => {
+                reply(sealed);
+                let cookie = Tunn::parse_incoming_packet(sealed);
+                if matches!(cookie, Ok(Packet::PacketCookieReply(_))) {
+                    return (None, answered);
+                }
+                answered = true;
+                pending = &[];
+            }
+            TunnResult::WriteToTunnelV4(packet, _) => return (Some(packet.len()), answered),
+            _ => return (None, answered),
+        }
+    }
+}
+
+fn spend(budget: &mut Budget, limit: u32, now: Instant) -> bool {
+    if now.duration_since(budget.0) >= BEAT {
+        *budget = (now, 0);
+    }
+    budget.1 += 1;
+    budget.1 <= limit
+}
+
+fn idle(peer: &Peer, now: Instant) -> bool {
+    peer.played.is_none_or(|at| now.duration_since(at) >= IDLE)
+}
+
+fn knows(roster: &Roster, peer: &Peer) -> bool {
+    roster.player(&peer.player).is_some() || roster.gone(&peer.public)
+}
+
+fn digest(roster: &Roster) -> Message<'static> {
+    Message::Digest(roster.network(), roster.digest())
+}
+
+impl Core {
+    #[expect(clippy::too_many_arguments)]
+    pub fn new(
+        identity: Identity,
+        hosted: Vec<Identity>,
+        chains: &[(Key, [u8; 32])],
+        name: &str,
+        rosters: Vec<Roster>,
+        off: &[Key],
+        known: Known,
+        seed: [u8; 32],
+        serial: u64,
+        now: Instant,
+    ) -> Self {
+        let secret = StaticSecret::from(identity.tunnel_secret());
+        let public = PublicKey::from(&secret);
+        let own = identity.key();
+        let mut events = Vec::new();
+        let host = |network: Identity| {
+            let key = network.key();
+            let chain = match chains.iter().find(|(held, _)| *held == key) {
+                Some((_, chain)) => *chain,
+                None => {
+                    events.push(Event::Chain(key));
+                    key::derive(&seed, &key.0)
+                }
+            };
+            Hosting::new(network, chain, &own)
+        };
+        let hosting = hosted.into_iter().map(host).collect();
+        let (resting, rosters) = rosters
+            .into_iter()
+            .partition(|roster| off.contains(&roster.network()));
+        let mut core = Self {
+            identity,
+            public,
+            secret,
+            name: name.to_owned(),
+            hardware: Mac::default(),
+            rosters,
+            resting,
+            buried: Vec::new(),
+            hosting,
+            address: players::home(&own),
+            known,
+            peers: Vec::new(),
+            filter: Filter::default(),
+            shared: Vec::new(),
+            seen: Vec::new(),
+            seed,
+            mask: u32::from_be_bytes(key::derive(&seed, INDEX_CONTEXT)) >> 8,
+            guard: Arc::new(RateLimiter::new(&public, HANDSHAKE_LIMIT)),
+            sources: HashMap::new(),
+            guests: Default::default(),
+            punches: Vec::new(),
+            joining: None,
+            farewells: Vec::new(),
+            serial,
+            round: 0,
+            beat: None,
+            beats: 0,
+            events,
+        };
+        core.reconcile(now);
+        core
+    }
+
+    pub fn key(&self) -> Key {
+        self.identity.key()
+    }
+
+    pub fn rosters(&self) -> &[Roster] {
+        &self.rosters
+    }
+
+    pub fn resting(&self) -> &[Roster] {
+        &self.resting
+    }
+
+    pub fn held(&self) -> usize {
+        self.rosters.len() + self.resting.len()
+    }
+
+    pub fn owns(&self, secret: &Secret) -> bool {
+        self.hosting.iter().any(|entry| entry.invite == *secret)
+    }
+
+    pub fn address(&self) -> Ipv4Addr {
+        self.address
+    }
+
+    pub fn invite(&self, network: &Key) -> Option<&Secret> {
+        let entry = self.hosted(network)?;
+        Some(&self.hosting[entry].invite)
+    }
+
+    pub fn tokens(&self) -> Vec<[u8; 32]> {
+        let active = |entry: &&Hosting| self.own(&entry.network.key()).is_some();
+        self.hosting
+            .iter()
+            .filter(active)
+            .map(|entry| entry.token)
+            .collect()
+    }
+
+    pub fn joining(&self) -> bool {
+        self.joining.is_some()
+    }
+
+    pub fn applicants(&self, network: &Key) -> Vec<Applicant> {
+        let Some(entry) = self.hosted(network) else {
+            return Vec::new();
+        };
+        let open = self.hosting[entry].requests.iter();
+        let open = open.filter(|request| !request.accepted);
+        open.map(|request| request.applicant.clone()).collect()
+    }
+
+    pub fn accepted(&self, network: &Key) -> Vec<Applicant> {
+        let Some((entry, held)) = self.own(network) else {
+            return Vec::new();
+        };
+        let own = &self.rosters[held];
+        let coming = self.hosting[entry].requests.iter().filter(|request| {
+            request.accepted && own.player(&request.applicant.identity).is_none()
+        });
+        coming.map(|request| request.applicant.clone()).collect()
+    }
+
+    pub fn joining_with(&self) -> Option<(&Secret, &StaticSecret, &Signature, &str)> {
+        let joining = self.joining.as_ref()?;
+        Some((
+            &joining.secret,
+            &joining.throwaway,
+            &joining.proof,
+            &self.name,
+        ))
+    }
+
+    pub fn events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    pub fn attach(&mut self, hardware: Mac) {
+        self.hardware = hardware;
+    }
+
+    pub fn announce(&mut self, addresses: Vec<SocketAddr>) {
+        if self.shared != addresses {
+            self.shared = addresses;
+            self.beats = 0;
+        }
+    }
+
+    pub fn set_farewells(&mut self, farewells: &[(Key, Key)]) {
+        let farewell = |(network, host): &(Key, Key)| Some((*network, key::tunnel(host)?));
+        self.farewells = farewells.iter().filter_map(farewell).collect();
+    }
+
+    pub fn set_buried(&mut self, buried: &[Roster]) {
+        self.buried = buried.to_vec();
+    }
+
+    pub fn rest(&mut self, network: &Key, now: Instant, wire: &mut impl Wire) {
+        let mut held = self.rosters.iter();
+        let Some(held) = held.position(|roster| roster.network() == *network) else {
+            return;
+        };
+        let roster = self.rosters.remove(held);
+        let listed = |player: &Key| {
+            self.rosters
+                .iter()
+                .any(|kept| kept.player(player).is_some())
+        };
+        let parting = (0..self.peers.len()).filter(|slot| {
+            let peer = self.peers[*slot].as_ref();
+            peer.is_some_and(|peer| !listed(&peer.player))
+        });
+        let parting: Vec<usize> = parting.collect();
+        self.inform(parting, &Message::Bye, wire);
+        self.resting.push(roster);
+        if let Some(entry) = self.hosted(network) {
+            self.hosting[entry].requests.clear();
+        }
+        self.punches.retain(|punch| punch.network != *network);
+        self.reconcile(now);
+    }
+
+    pub fn wake(&mut self, network: &Key, now: Instant) {
+        let mut held = self.resting.iter();
+        let Some(held) = held.position(|roster| roster.network() == *network) else {
+            return;
+        };
+        let roster = self.resting.remove(held);
+        self.rosters.push(roster);
+        self.reconcile(now);
+    }
+
+    pub fn chain(&self, network: &Key) -> Option<[u8; 32]> {
+        let held = self
+            .hosting
+            .iter()
+            .find(|entry| entry.network.key() == *network);
+        held.map(|entry| entry.seed)
+    }
+
+    fn place(&self, player: &Key) -> Option<usize> {
+        let held = |peer: &Option<Peer>| peer.as_ref().is_some_and(|peer| peer.player == *player);
+        self.peers.iter().position(held)
+    }
+
+    fn hosted(&self, network: &Key) -> Option<usize> {
+        let mut hosting = self.hosting.iter();
+        hosting.position(|entry| entry.network.key() == *network)
+    }
+
+    fn own(&self, network: &Key) -> Option<(usize, usize)> {
+        let held = self
+            .rosters
+            .iter()
+            .position(|roster| roster.network() == *network);
+        Some((self.hosted(network)?, held?))
+    }
+
+    fn issued(&self, token: &[u8; 32]) -> Option<(usize, usize)> {
+        let entry = self.hosting.iter().find(|entry| entry.token == *token)?;
+        self.own(&entry.network.key())
+    }
+
+    pub fn reflexive(&self) -> Option<SocketAddrV4> {
+        let direct = |witness: &Key| {
+            let mut peers = self.peers.iter().flatten();
+            peers.any(|peer| peer.player == *witness && peer.direct.is_some())
+        };
+        let seen = self.seen.iter().filter(|(witness, _)| direct(witness));
+        let seen = seen.filter_map(|(_, address)| match address {
+            SocketAddr::V4(address) if !self.shared.contains(&SocketAddr::V4(*address)) => {
+                Some(*address)
+            }
+            _ => None,
+        });
+        let seen: Vec<SocketAddrV4> = seen.collect();
+        let votes = |address: &SocketAddrV4| seen.iter().filter(|other| *other == address).count();
+        let shown = seen.iter().copied().max_by_key(votes);
+        shown.filter(|address| votes(address) >= WITNESSES)
+    }
+
+    pub fn players(&self, network: &Key) -> Vec<(Player, Option<Link>)> {
+        let own = self.identity.key();
+        let active = self
+            .rosters
+            .iter()
+            .any(|roster| roster.network() == *network);
+        let shown = |player: &Player| match (player.key == own, active) {
+            (true, _) => (
+                Player {
+                    name: self.name.clone(),
+                    ..player.clone()
+                },
+                None,
+            ),
+            (false, true) => (player.clone(), Some(self.status(player))),
+            (false, false) => (player.clone(), Some(Link::Offline)),
+        };
+        let held = self.rosters.iter().chain(&self.resting);
+        let held = held.filter(|roster| roster.network() == *network);
+        held.flat_map(Roster::players).map(shown).collect()
+    }
+
+    pub fn link(&self, player: &Player) -> Link {
+        let sighted = |address: Ipv4Addr| {
+            let peers = self.peers.iter().flatten();
+            peers
+                .filter(|peer| peer.direct.is_some())
+                .any(|peer| peer.links.contains(&address))
+        };
+        let mut peers = self.peers.iter().flatten();
+        match peers.find(|peer| peer.player == player.key) {
+            Some(peer) if peer.direct.is_some() => Link::Direct,
+            Some(peer) if peer.relayed => Link::Relayed,
+            Some(peer) if !peer.gone && sighted(peer.address) => Link::Blocked,
+            None if self.clash(player) => Link::Blocked,
+            _ => Link::Offline,
+        }
+    }
+
+    fn status(&self, player: &Player) -> Link {
+        let mut peers = self.peers.iter().flatten();
+        let peer = peers.find(|peer| peer.player == player.key);
+        match self.link(player) {
+            Link::Direct | Link::Relayed if peer.is_some_and(|peer| !self.playable(peer)) => {
+                Link::Apart
+            }
+            link => link,
+        }
+    }
+
+    fn admits(&self, player: &Key) -> bool {
+        let mut locked = self.rosters.iter().filter(|roster| roster.locked());
+        locked.all(|roster| roster.player(player).is_some())
+    }
+
+    fn playable(&self, peer: &Peer) -> bool {
+        !peer.apart && self.admits(&peer.player)
+    }
+
+    fn clash(&self, player: &Player) -> bool {
+        let mut listed = self.rosters.iter().flat_map(Roster::players);
+        listed.any(|other| {
+            let twin = other.address == player.address || other.public == player.public;
+            twin && other.key != player.key
+        })
+    }
+
+    fn together(&self, first: &Key, second: &Key) -> bool {
+        let mut held = self.rosters.iter();
+        held.any(|roster| roster.player(first).is_some() && roster.player(second).is_some())
+    }
+
+    fn retire(&mut self, network: &Key) -> Option<(usize, Hosting)> {
+        let place = self.hosted(network)?;
+        let mut retired = self.hosting.remove(place);
+        for request in std::mem::take(&mut retired.requests) {
+            let declined = Verdict::Refused(Refusal::Declined);
+            self.events.push(Event::Reply(request.guest, declined));
+        }
+        self.punches.retain(|punch| punch.network != *network);
+        Some((place, retired))
+    }
+
+    pub fn renew(&mut self, network: &Key) {
+        if let Some((place, retired)) = self.retire(network) {
+            let seed = key::derive(&retired.seed, RENEW_CONTEXT);
+            let renewed = Hosting::new(retired.network, seed, &self.identity.key());
+            self.hosting.insert(place, renewed);
+            self.events.push(Event::Chain(*network));
+        }
+    }
+
+    fn relabel(&mut self, player: &Key, name: &str) -> Vec<Key> {
+        let mut renamed = Vec::new();
+        for entry in &self.hosting {
+            let network = entry.network.key();
+            let mut held = self.rosters.iter_mut();
+            let held = held.find(|roster| roster.network() == network);
+            let identity = &entry.network;
+            if held.is_some_and(|roster| roster.rename(player, name, self.serial, identity)) {
+                renamed.push(network);
+            }
+        }
+        renamed
+    }
+
+    fn introduce(&mut self, now: Instant, wire: &mut impl Wire) {
+        let (own, name) = (self.identity.key(), self.name.clone());
+        for network in self.relabel(&own, &name) {
+            self.spread(&network, now, wire);
+        }
+        let stale = |roster: &&Roster| {
+            let listed = roster.player(&own);
+            roster.host() != own && listed.is_some_and(|listed| listed.name != name)
+        };
+        let mut hosts: Vec<Key> = self
+            .rosters
+            .iter()
+            .filter(stale)
+            .map(Roster::host)
+            .collect();
+        hosts.sort();
+        hosts.dedup();
+        for host in hosts {
+            if let Some(slot) = self.place(&host) {
+                self.tell(slot, &Message::Name(&name), wire);
+            }
+        }
+    }
+
+    pub fn rename(&mut self, name: &str, now: Instant, wire: &mut impl Wire) {
+        if named(name) {
+            self.name = name.to_owned();
+            self.introduce(now, wire);
+        }
+    }
+
+    pub fn create(&mut self, network: Identity, now: Instant, wire: &mut impl Wire) -> bool {
+        let (key, own) = (network.key(), self.identity.key());
+        let Some(roster) = Roster::found(&network, own, &self.name, self.serial) else {
+            return false;
+        };
+        let chain = key::derive(&self.seed, &key.0);
+        self.rosters.push(roster);
+        self.hosting.push(Hosting::new(network, chain, &own));
+        self.events.push(Event::Chain(key));
+        self.spread(&key, now, wire);
+        true
+    }
+
+    pub fn join(&mut self, secret: &Secret, salt: u64, now: Instant) {
+        let target = PublicKey::from(&boot(secret));
+        let seed = [JOIN_CONTEXT, secret, &salt.to_be_bytes()].concat();
+        let throwaway = key::derive::<32>(&self.identity.tunnel_secret(), &seed);
+        let throwaway = StaticSecret::from(throwaway);
+        let guest = PublicKey::from(&throwaway);
+        let proof = self
+            .identity
+            .sign(&transcript(guest.as_bytes(), target.as_bytes()));
+        let request = Message::Join(proof, self.identity.key(), &self.name);
+        self.joining = Some(Joining {
+            tunnel: Tunn::new(
+                throwaway.clone(),
+                target,
+                None,
+                None,
+                JOINING ^ self.mask,
+                None,
+            ),
+            secret: *secret,
+            throwaway,
+            guest: *guest.as_bytes(),
+            boot: *target.as_bytes(),
+            proof,
+            candidates: Vec::new(),
+            from: None,
+            heard: None,
+            started: now,
+            asked: None,
+            request: message::build(&request, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED),
+            list: Vec::new(),
+            left: Vec::new(),
+        });
+    }
+
+    pub fn cancel(&mut self) {
+        self.joining = None;
+    }
+
+    fn accept(&mut self, network: Key, offered: Vec<SocketAddr>, now: Instant) {
+        let mut addresses = Vec::new();
+        for address in offered {
+            if !addresses.contains(&address) && addresses.len() < PUNCH_TARGETS {
+                addresses.push(address);
+            }
+        }
+        let met = |address: &SocketAddr| {
+            let mut peers = self.peers.iter().flatten();
+            peers.any(|peer| peer.direct == Some(*address))
+        };
+        if addresses.iter().any(met) {
+            return;
+        }
+        self.punches
+            .retain(|punch| punch.network != network || punch.targets != addresses);
+        if !addresses.is_empty() {
+            let excess = (self.punches.len() + 1).saturating_sub(PUNCHES);
+            self.punches.drain(..excess);
+            self.punches.push(Punch {
+                network,
+                targets: addresses,
+                until: now + PUNCH_LIFE,
+                next: now,
+            });
+        }
+    }
+
+    pub fn ask(&mut self, token: &[u8; 32], letter: Letter, now: Instant) {
+        let Some((entry, held)) = self.issued(token) else {
+            return;
+        };
+        let boot = *self.hosting[entry].boot_public.as_bytes();
+        let (guest, proof, created) = (letter.guest, letter.proof, letter.created);
+        let Some(applicant) = self.verified(&guest, &boot, &proof, letter.key, &letter.name) else {
+            return;
+        };
+        let (identity, until) = (applicant.identity, now + JOIN_PATIENCE);
+        let reply = |verdict: Verdict| Event::Reply(guest, verdict);
+        let (hosting, own) = (&mut self.hosting[entry], &self.rosters[held]);
+        if hosting.declined.contains(&identity) {
+            return self.events.push(reply(Verdict::Refused(Refusal::Declined)));
+        }
+        let player = own.player(&identity).is_some();
+        let mut requests = hosting.requests.iter_mut();
+        let accepted = match requests.find(|request| request.applicant.identity == identity) {
+            Some(request) if request.guest != guest && created <= request.created => return,
+            Some(request) => {
+                if request.guest != guest {
+                    (request.guest, request.created, request.until) = (guest, created, until);
+                }
+                request.applicant = applicant;
+                request.addresses = letter.addresses.clone();
+                request.accepted
+            }
+            None if !player && own.locked() => {
+                return self.events.push(reply(Verdict::Refused(Refusal::Locked)));
+            }
+            None if !player && own.players().len() >= NETWORK_LIMIT => {
+                return self.events.push(reply(Verdict::Refused(Refusal::Full)));
+            }
+            None => {
+                let open = |request: &Request| !request.accepted;
+                let waiting = hosting
+                    .requests
+                    .iter()
+                    .filter(|request| open(request))
+                    .count();
+                let oldest = hosting.requests.iter().position(open);
+                if let Some(oldest) = oldest.filter(|_| !player && waiting >= REQUESTS) {
+                    let evicted = hosting.requests.remove(oldest);
+                    let full = Verdict::Refused(Refusal::Full);
+                    self.events.push(Event::Reply(evicted.guest, full));
+                }
+                hosting.requests.push(Request {
+                    applicant,
+                    guest,
+                    addresses: letter.addresses.clone(),
+                    created,
+                    until,
+                    accepted: player,
+                });
+                player
+            }
+        };
+        let network = own.network();
+        if !accepted {
+            return self.events.push(reply(Verdict::Seen));
+        }
+        self.events.push(reply(Verdict::Accepted));
+        self.accept(network, letter.addresses, now);
+    }
+
+    pub fn approach(&mut self, guest: [u8; 32], addresses: &[SocketAddr]) {
+        let current = |joining: &&mut Joining| joining.guest == guest;
+        if let Some(joining) = self.joining.as_mut().filter(current) {
+            merge(&mut joining.candidates, addresses);
+        }
+    }
+
+    pub fn refused(&mut self, guest: [u8; 32], refusal: Refusal) {
+        let ended = self.joining.take_if(|joining| joining.guest == guest);
+        if ended.is_some() {
+            self.events.push(Event::Refused(refusal));
+        }
+    }
+
+    pub fn decide(&mut self, network: &Key, applicant: &Key, accept: bool, now: Instant) {
+        let Some(entry) = self.hosted(network) else {
+            return;
+        };
+        let hosting = &mut self.hosting[entry];
+        let open =
+            |request: &Request| request.applicant.identity == *applicant && !request.accepted;
+        let Some(place) = hosting.requests.iter().position(open) else {
+            return;
+        };
+        if accept {
+            let request = &mut hosting.requests[place];
+            request.accepted = true;
+            let (guest, addresses) = (request.guest, request.addresses.clone());
+            self.events.push(Event::Reply(guest, Verdict::Accepted));
+            return self.accept(*network, addresses, now);
+        }
+        let request = hosting.requests.remove(place);
+        let declined = Verdict::Refused(Refusal::Declined);
+        self.events.push(Event::Reply(request.guest, declined));
+        hosting.declined.push(*applicant);
+        let excess = hosting.declined.len().saturating_sub(DECLINED_LIMIT);
+        hosting.declined.drain(..excess);
+    }
+
+    pub fn remove(&mut self, network: &Key, player: &Key, now: Instant, wire: &mut impl Wire) {
+        let Some((entry, held)) = self.own(network) else {
+            return;
+        };
+        let identity = &self.hosting[entry].network;
+        if self.rosters[held].remove(player, self.serial, identity) {
+            self.spread(network, now, wire);
+            let gone = |request: &mut Request| request.applicant.identity == *player;
+            for request in self.hosting[entry].requests.extract_if(.., gone) {
+                let declined = Verdict::Refused(Refusal::Declined);
+                self.events.push(Event::Reply(request.guest, declined));
+            }
+        }
+    }
+
+    pub fn lock(&mut self, network: &Key, locked: bool, now: Instant, wire: &mut impl Wire) {
+        let Some((entry, held)) = self.own(network) else {
+            return;
+        };
+        let identity = &self.hosting[entry].network;
+        if self.rosters[held].lock(locked, self.serial, identity) {
+            self.spread(network, now, wire);
+        }
+        if !self.rosters[held].locked() {
+            return;
+        }
+        let requests = &mut self.hosting[entry].requests;
+        for request in requests.extract_if(.., |request| !request.accepted) {
+            let locked = Verdict::Refused(Refusal::Locked);
+            self.events.push(Event::Reply(request.guest, locked));
+        }
+    }
+
+    pub fn delete(&mut self, network: &Key, now: Instant, wire: &mut impl Wire) -> Option<Roster> {
+        self.hosted(network)?;
+        self.wake(network, now);
+        let (entry, held) = self.own(network)?;
+        let identity = &self.hosting[entry].network;
+        if self.rosters[held].clear(self.serial, identity) {
+            self.spread(network, now, wire);
+        }
+        self.retire(network);
+        let list = self.rosters.remove(held);
+        self.reconcile(now);
+        Some(list)
+    }
+
+    pub fn leave(&mut self, network: &Key, now: Instant, wire: &mut impl Wire) -> Option<Key> {
+        if self.hosted(network).is_some() {
+            return None;
+        }
+        let named = |roster: &Roster| roster.network() == *network;
+        let mut held = self.rosters.iter().chain(&self.resting);
+        let host = held.find(|roster| named(roster))?.host();
+        if let Some(joining) = &mut self.joining {
+            joining.left.push(*network);
+        }
+        if let Some(slot) = self.place(&host) {
+            self.tell(slot, &Message::Leave(*network), wire);
+        }
+        self.rosters.retain(|roster| !named(roster));
+        self.resting.retain(|roster| !named(roster));
+        self.reconcile(now);
+        Some(host)
+    }
+
+    fn slot(&self, address: Ipv4Addr) -> Option<usize> {
+        let held = |peer: &Option<Peer>| peer.as_ref().is_some_and(|peer| peer.address == address);
+        self.peers.iter().position(held)
+    }
+
+    fn route(&self, slot: usize) -> Option<Path> {
+        let peer = self.peers[slot].as_ref()?;
+        let direct = peer.direct.map(Path::Direct);
+        direct.or(peer.relay.map(Path::Via))
+    }
+
+    fn emit(&mut self, slot: usize, sealed: &[u8], path: Path, wire: &mut impl Wire) {
+        let relay = match path {
+            Path::Direct(to) => return wire.send(to, sealed),
+            Path::Via(relay) => relay,
+        };
+        let own = self.address;
+        let target = self.peers[slot].as_ref().map(|peer| peer.address);
+        let carrier = self.slot(relay).and_then(|slot| self.peers[slot].as_mut());
+        let (Some(target), Some(carrier)) = (target, carrier) else {
+            return;
+        };
+        let Some(direct) = carrier.direct else {
+            return;
+        };
+        let wrapped = message::build(&Message::Relay(target, sealed), own, carrier.address);
+        let mut buffer = [0; BUFFER];
+        if let Some(sealed) = seal(&mut carrier.tunnel, &wrapped, &mut buffer) {
+            wire.send(direct, sealed);
+        }
+    }
+
+    fn send(&mut self, slot: usize, message: &Message<'_>, path: Path, wire: &mut impl Wire) {
+        let own = self.address;
+        let Some(peer) = &mut self.peers[slot] else {
+            return;
+        };
+        let packet = message::build(message, own, peer.address);
+        let mut buffer = [0; BUFFER];
+        if let Some(sealed) = seal(&mut peer.tunnel, &packet, &mut buffer) {
+            self.emit(slot, sealed, path, wire);
+        }
+    }
+
+    fn tell(&mut self, slot: usize, message: &Message<'_>, wire: &mut impl Wire) {
+        if let Some(path) = self.route(slot) {
+            self.send(slot, message, path, wire);
+        }
+    }
+
+    fn carry(&mut self, slot: usize, packet: &[u8], now: Instant, wire: &mut impl Wire) {
+        let (Some(path), Some(peer)) = (self.route(slot), &mut self.peers[slot]) else {
+            return;
+        };
+        if peer.tunnel.time_since_last_handshake().is_none() {
+            return;
+        }
+        peer.played = Some(now);
+        let mut buffer = [0; BUFFER];
+        if let Some(sealed) = seal(&mut peer.tunnel, packet, &mut buffer) {
+            self.emit(slot, sealed, path, wire);
+        }
+    }
+
+    fn knock(&mut self, slot: usize, now: Instant, wire: &mut impl Wire) {
+        let Some(peer) = &mut self.peers[slot] else {
+            return;
+        };
+        peer.knocked = Some(now);
+        let mut buffer = [0; BUFFER];
+        let opening = peer.tunnel.format_handshake_initiation(&mut buffer, true);
+        let TunnResult::WriteToNetwork(opening) = opening else {
+            return;
+        };
+        let relay = peer.relay;
+        for target in &peer.candidates {
+            wire.send(*target, opening);
+        }
+        if let Some(relay) = relay {
+            self.emit(slot, opening, Path::Via(relay), wire);
+        }
+    }
+
+    pub fn locate(&mut self, player: &Key, addresses: &[SocketAddr], now: Instant) {
+        if let Some(slot) = self.place(player) {
+            self.hint(slot, addresses, now);
+        }
+    }
+
+    fn hint(&mut self, slot: usize, addresses: &[SocketAddr], now: Instant) {
+        if let Some(peer) = &mut self.peers[slot] {
+            let known = |address: &SocketAddr| peer.candidates.contains(address);
+            if !addresses.iter().all(known) {
+                peer.eager = now + EAGER;
+            }
+            merge(&mut peer.candidates, addresses);
+        }
+    }
+
+    fn reconcile(&mut self, now: Instant) {
+        let own = self.identity.key();
+        let mut players: Vec<Player> = Vec::new();
+        for player in self.rosters.iter().flat_map(Roster::players) {
+            let fresh = !players.iter().any(|listed| listed.key == player.key);
+            if fresh && player.key != own && !self.clash(player) {
+                players.push(player.clone());
+            }
+        }
+        let listed = |key: &Key| players.iter().any(|player| player.key == *key);
+        for slot in &mut self.peers {
+            let Some(peer) = slot.take_if(|peer| !listed(&peer.player)) else {
+                continue;
+            };
+            let mut candidates = peer.candidates;
+            merge(&mut candidates, peer.direct.as_slice());
+            self.known.retain(|(player, _)| *player != peer.player);
+            self.known.push((peer.player, candidates));
+        }
+        self.known.retain(|(player, _)| {
+            let mut held = self.rosters.iter().chain(&self.resting);
+            held.any(|roster| roster.player(player).is_some())
+        });
+        self.seen.retain(|(witness, _)| listed(witness));
+        let networks: Vec<Key> = self.rosters.iter().map(Roster::network).collect();
+        for peer in self.peers.iter_mut().flatten() {
+            let held = |backoff: &Backoff| networks.contains(&backoff.network);
+            peer.backoffs.retain(held);
+        }
+        for player in players {
+            let mut peers = self.peers.iter().flatten();
+            if peers.any(|peer| peer.player == player.key) {
+                continue;
+            }
+            let free = self.peers.iter().position(Option::is_none);
+            let slot = free.unwrap_or_else(|| {
+                self.peers.push(None);
+                self.peers.len() - 1
+            });
+            let known = self.known.iter().find(|(key, _)| *key == player.key);
+            self.peers[slot] = Some(Peer {
+                player: player.key,
+                address: player.address,
+                public: player.public,
+                tunnel: Tunn::new(
+                    self.secret.clone(),
+                    PublicKey::from(player.public.0),
+                    None,
+                    None,
+                    slot as u32 ^ self.mask,
+                    Some(self.guard.clone()),
+                ),
+                candidates: known.map(|(_, known)| known.clone()).unwrap_or_default(),
+                shared: Vec::new(),
+                direct: None,
+                asked: None,
+                relay: None,
+                relayed: false,
+                trial: now,
+                eager: now + EAGER,
+                knocked: None,
+                probed: None,
+                searched: None,
+                played: None,
+                apart: false,
+                told: false,
+                gone: false,
+                ping: 0,
+                links: Vec::new(),
+                reported: Vec::new(),
+                backoffs: Vec::new(),
+                relays: (now, 0),
+                lists: (now, 0),
+                names: (now, 0),
+            });
+        }
+    }
+
+    fn spread(&mut self, network: &Key, now: Instant, wire: &mut impl Wire) {
+        let mut held = self.rosters.iter();
+        let Some(held) = held.position(|roster| roster.network() == *network) else {
+            return;
+        };
+        self.events.push(Event::Roster(*network));
+        let roster = &self.rosters[held];
+        let told = (0..self.peers.len()).filter(|slot| {
+            let peer = self.peers[*slot].as_ref();
+            peer.is_some_and(|peer| knows(roster, peer))
+        });
+        let (told, list) = (told.collect(), roster.bytes().to_vec());
+        self.inform(told, &Message::List(&list), wire);
+        self.reconcile(now);
+    }
+
+    fn learn(&mut self, bytes: &[u8], now: Instant) {
+        let claimed = players::network(bytes);
+        let mut held = self.rosters.iter();
+        let held = held.position(|roster| Some(roster.network()) == claimed);
+        let Some(held) = held.filter(|held| self.rosters[*held].take(bytes)) else {
+            return;
+        };
+        let network = self.rosters[held].network();
+        if self.rosters[held].player(&self.identity.key()).is_some() {
+            self.events.push(Event::Roster(network));
+        } else {
+            self.rosters.remove(held);
+            self.events.push(Event::Removed(network));
+        }
+        self.reconcile(now);
+    }
+
+    fn greet(&mut self, slot: usize, wire: &mut impl Wire) {
+        let Some(player) = self.peers[slot].as_ref().map(|peer| peer.player) else {
+            return;
+        };
+        let direct = self.peers.iter().flatten();
+        let links: Vec<Ipv4Addr> = direct
+            .filter(|peer| peer.direct.is_some() && self.together(&peer.player, &player))
+            .map(|peer| peer.address)
+            .collect();
+        self.tell(slot, &Message::Hello(self.shared.clone()), wire);
+        self.share(slot, wire);
+        self.report(slot, links, wire);
+    }
+
+    fn share(&mut self, slot: usize, wire: &mut impl Wire) {
+        let Some(player) = self.peers[slot].as_ref().map(|peer| peer.player) else {
+            return;
+        };
+        let listed = |roster: &&Roster| roster.player(&player).is_some();
+        let digests: Vec<_> = self.rosters.iter().filter(listed).map(digest).collect();
+        for message in &digests {
+            self.tell(slot, message, wire);
+        }
+    }
+
+    fn report(&mut self, slot: usize, links: Vec<Ipv4Addr>, wire: &mut impl Wire) {
+        if let Some(peer) = &mut self.peers[slot] {
+            peer.reported = links.clone();
+        }
+        self.tell(slot, &Message::Links(links), wire);
+    }
+
+    pub fn frame(&mut self, frame: &[u8], now: Instant, wire: &mut impl Wire) {
+        let address = self.address;
+        match packet::payload(frame) {
+            Some(Payload::Arp(arp)) => {
+                let ours = |query: &packet::Query| {
+                    query.origin == address && packet::neighbor(address, query.wanted)
+                };
+                if let Some(query) = packet::query(arp).filter(ours) {
+                    wire.deliver(&packet::answer(&query));
+                }
+            }
+            Some(Payload::Ip(packet)) => {
+                let Some(udp) = packet::udp(packet) else {
+                    return;
+                };
+                let sound = udp.source == address && udp.packet.len() <= PACKET_LIMIT;
+                if !sound || !self.filter.outbound(udp.from, udp.to, now) {
+                    return;
+                }
+                let everyone = packet::everyone(address, udp.destination);
+                for slot in 0..self.peers.len() {
+                    let wanted = self.peers[slot].as_ref().is_some_and(|peer| {
+                        (everyone || peer.address == udp.destination) && self.playable(peer)
+                    });
+                    if wanted {
+                        self.carry(slot, udp.packet, now, wire);
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    pub fn datagram(
+        &mut self,
+        from: SocketAddr,
+        datagram: &[u8],
+        now: Instant,
+        wire: &mut impl Wire,
+    ) {
+        if datagram.len() > BUFFER {
+            return;
+        }
+        let index = match Tunn::parse_incoming_packet(datagram) {
+            Ok(Packet::HandshakeInit(opening)) => {
+                return self.opening(&opening, datagram, from, now, wire);
+            }
+            Ok(Packet::HandshakeResponse(response)) => response.receiver_idx,
+            Ok(Packet::PacketCookieReply(cookie)) => cookie.receiver_idx,
+            Ok(Packet::PacketData(data)) => data.receiver_idx,
+            Err(_) => return,
+        };
+        match (index >> 8) ^ self.mask {
+            JOINING => self.welcome(datagram, from, now, wire),
+            index if index >= GUESTS => {
+                self.usher((index - GUESTS) as usize, datagram, from, now, wire);
+            }
+            index => {
+                if self.peers.get(index as usize).is_some_and(Option::is_some) {
+                    self.receive(index as usize, datagram, Path::Direct(from), now, wire);
+                }
+            }
+        }
+    }
+
+    fn afford(&mut self, own: bool, from: IpAddr) -> bool {
+        let source = (own, source(from));
+        if self.sources.len() >= SOURCES && !self.sources.contains_key(&source) {
+            return false;
+        }
+        let spent = self.sources.entry(source).or_default();
+        *spent += 1;
+        *spent <= SOURCE_LIMIT
+    }
+
+    fn opening(
+        &mut self,
+        opening: &HandshakeInit<'_>,
+        datagram: &[u8],
+        from: SocketAddr,
+        now: Instant,
+        wire: &mut impl Wire,
+    ) {
+        let mut room = [0; BUFFER];
+        let load = |guard: &RateLimiter, room: &mut [u8]| match guard
+            .verify_packet(None, datagram, room)
+        {
+            Ok(_) => Some(false),
+            Err(TunnResult::Err(WireGuardError::UnderLoad)) => Some(true),
+            Err(_) => None,
+        };
+        let ours = load(&self.guard, &mut room).map(|busy| (None, busy));
+        let guest = || match self.awaits(from) {
+            true => self
+                .hosting
+                .iter()
+                .enumerate()
+                .find_map(|(entry, hosting)| {
+                    Some((Some(entry), load(&hosting.boot_guard, &mut room)?))
+                }),
+            false => None,
+        };
+        let Some((network, busy)) = ours.or_else(guest) else {
+            return;
+        };
+        if busy {
+            let guard = match network {
+                Some(entry) => &self.hosting[entry].boot_guard,
+                None => &self.guard,
+            };
+            match guard.verify_packet(Some(from.ip()), datagram, &mut room) {
+                Ok(_) => {}
+                Err(TunnResult::WriteToNetwork(cookie)) => return wire.send(from, cookie),
+                Err(_) => return,
+            }
+            if !self.afford(network.is_none(), from.ip()) {
+                return;
+            }
+        }
+        let seat = if let Some(entry) = network {
+            let hosting = &self.hosting[entry];
+            let guest = parse_handshake_anon(&hosting.boot, &hosting.boot_public, opening).ok();
+            guest.and_then(|half| self.seat(half.peer_static_public, from, datagram, network, now))
+        } else {
+            let Ok(half) = parse_handshake_anon(&self.secret, &self.public, opening) else {
+                return;
+            };
+            let stranger = half.peer_static_public;
+            let theirs =
+                |peer: &Option<Peer>| peer.as_ref().is_some_and(|peer| peer.public.0 == stranger);
+            if let Some(slot) = self.peers.iter().position(theirs) {
+                return self.receive(slot, datagram, Path::Direct(from), now, wire);
+            }
+            let key = Bytes(stranger);
+            let mut held = self.rosters.iter().chain(&self.buried);
+            let marked = held.any(|roster| roster.gone(&key));
+            let noticed = marked || self.farewell(&key).next().is_some();
+            noticed
+                .then(|| self.seat(stranger, from, datagram, None, now))
+                .flatten()
+        };
+        if let Some(seat) = seat {
+            self.usher(seat, datagram, from, now, wire);
+        }
+    }
+
+    fn receive(
+        &mut self,
+        slot: usize,
+        sealed: &[u8],
+        path: Path,
+        now: Instant,
+        wire: &mut impl Wire,
+    ) {
+        let mut buffer = [0; BUFFER];
+        let mut replies = Vec::new();
+        let Some(peer) = &mut self.peers[slot] else {
+            return;
+        };
+        let origin = match path {
+            Path::Direct(from) => from.ip(),
+            Path::Via(relay) => IpAddr::V4(relay),
+        };
+        let (opened, answered) = drain(&mut peer.tunnel, origin, sealed, &mut buffer, |reply| {
+            replies.push(reply.to_vec());
+        });
+        let heard = opened.is_some() || answered;
+        peer.gone &= !heard;
+        if let Path::Direct(from) = path
+            && heard
+            && peer.direct != Some(from)
+            && !peer.candidates.contains(&from)
+        {
+            merge(&mut peer.candidates, &[from]);
+            peer.eager = now + EAGER;
+            peer.searched = None;
+        }
+        for reply in replies {
+            self.emit(slot, &reply, path, wire);
+        }
+        let Some(length) = opened else {
+            return;
+        };
+        let packet = &buffer[..length];
+        match message::parse(packet) {
+            Some(message) => self.control(slot, message, path, now, wire),
+            None => self.game(slot, packet, now, wire),
+        }
+    }
+
+    fn game(&mut self, slot: usize, packet: &[u8], now: Instant, wire: &mut impl Wire) {
+        let own = self.address;
+        let (Some(peer), Some(udp)) = (&self.peers[slot], packet::udp(packet)) else {
+            return;
+        };
+        let everyone = packet::everyone(own, udp.destination);
+        let sound = udp.source == peer.address
+            && (everyone || udp.destination == own)
+            && udp.packet.len() <= PACKET_LIMIT
+            && self.playable(peer);
+        if !sound || !self.filter.inbound(udp.from, udp.to, now) {
+            return;
+        }
+        let to = if everyone { EVERYONE } else { self.hardware };
+        let mut room = [0; ETHERNET + PACKET_LIMIT];
+        let from = packet::hardware(peer.address);
+        wire.deliver(packet::frame(to, from, udp.packet, &mut room));
+        if let Some(peer) = &mut self.peers[slot] {
+            peer.played = Some(now);
+        }
+    }
+
+    fn control(
+        &mut self,
+        slot: usize,
+        message: Message<'_>,
+        path: Path,
+        now: Instant,
+        wire: &mut impl Wire,
+    ) {
+        let Some(peer) = &mut self.peers[slot] else {
+            return;
+        };
+        match message {
+            Message::Ping(nonce, apart) => {
+                peer.apart = apart;
+                let player = peer.player;
+                let seen = match path {
+                    Path::Direct(from) => Some(from),
+                    Path::Via(_) => None,
+                };
+                let stance = !self.admits(&player);
+                self.send(slot, &Message::Pong(nonce, stance, seen), path, wire);
+            }
+            Message::Pong(answer, apart, seen) if answer == nonce(&self.seed, peer.ping, path) => {
+                peer.apart = apart;
+                match path {
+                    Path::Direct(from) => {
+                        let fresh = peer.direct != Some(from);
+                        let player = peer.player;
+                        peer.direct = Some(from);
+                        peer.asked = None;
+                        merge(&mut peer.candidates, &[from]);
+                        if let Some(seen) = seen {
+                            witness(&mut self.seen, player, seen);
+                        }
+                        if fresh {
+                            self.punches.retain(|punch| !punch.targets.contains(&from));
+                            self.events.push(Event::Path(player, from));
+                            self.greet(slot, wire);
+                        }
+                    }
+                    Path::Via(relay) => {
+                        let fresh = !peer.relayed;
+                        peer.relay = Some(relay);
+                        peer.relayed = true;
+                        peer.asked = None;
+                        if fresh {
+                            self.share(slot, wire);
+                        }
+                    }
+                }
+            }
+            Message::Hello(mut addresses) => {
+                addresses.truncate(CANDIDATE_LIMIT);
+                merge(&mut peer.candidates, &addresses);
+                peer.shared = addresses;
+            }
+            Message::Digest(network, digest) => {
+                let (asking, mut rosters) = (peer.public, self.rosters.iter().chain(&self.buried));
+                let held = rosters.find(|roster| roster.network() == network);
+                let Some(roster) = held.filter(|roster| knows(roster, peer)) else {
+                    if held.is_none() && self.farewell(&asking).any(|left| left == network) {
+                        self.tell(slot, &Message::Leave(network), wire);
+                    }
+                    return;
+                };
+                let mut backoffs = peer.backoffs.iter();
+                let place = backoffs.position(|backoff| backoff.network == network);
+                let place = place.unwrap_or_else(|| {
+                    peer.backoffs.push(Backoff {
+                        network,
+                        synced: None,
+                        stale: 0,
+                        shown: None,
+                    });
+                    peer.backoffs.len() - 1
+                });
+                let backoff = &mut peer.backoffs[place];
+                if digest == roster.digest() {
+                    backoff.stale = 0;
+                    return;
+                }
+                if backoff.shown != Some(digest) {
+                    backoff.shown = Some(digest);
+                    backoff.stale = 0;
+                }
+                let pause = SYNC_PAUSE * (1 << backoff.stale.min(SYNC_PATIENCE));
+                let due = backoff
+                    .synced
+                    .is_none_or(|at| now.duration_since(at) >= pause);
+                if due {
+                    backoff.synced = Some(now);
+                    backoff.stale += 1;
+                    let list = roster.bytes().to_vec();
+                    self.tell(slot, &Message::List(&list), wire);
+                }
+            }
+            Message::List(bytes) if spend(&mut peer.lists, LIST_BUDGET, now) => {
+                let claimed = players::network(bytes);
+                let held = self
+                    .rosters
+                    .iter()
+                    .find(|roster| Some(roster.network()) == claimed);
+                let ahead = held.filter(|roster| bytes < roster.bytes() && knows(roster, peer));
+                match ahead.map(|roster| roster.bytes().to_vec()) {
+                    Some(list) => self.tell(slot, &Message::List(&list), wire),
+                    None => self.learn(bytes, now),
+                }
+            }
+            Message::Name(name) if spend(&mut peer.names, NAME_BUDGET, now) => {
+                let player = peer.player;
+                let renamed = self.relabel(&player, name);
+                self.events.extend(renamed.into_iter().map(Event::Roster));
+            }
+            Message::Leave(network) => {
+                let (player, serial) = (peer.player, self.serial);
+                if let Some((entry, held)) = self.own(&network)
+                    && self.rosters[held].remove(&player, serial, &self.hosting[entry].network)
+                {
+                    let requests = &mut self.hosting[entry].requests;
+                    requests.retain(|request| request.applicant.identity != player);
+                    self.spread(&network, now, wire);
+                }
+            }
+            Message::Links(links) => peer.links = links,
+            Message::Meet(address, addresses) => {
+                let player = peer.player;
+                let other = self.slot(address).filter(|other| *other != slot);
+                let lonely = |other: &usize| {
+                    let peer = self.peers[*other].as_ref();
+                    peer.is_some_and(|peer| {
+                        peer.direct.is_none() && self.together(&player, &peer.player)
+                    })
+                };
+                let peer = other
+                    .filter(lonely)
+                    .and_then(|other| self.peers[other].as_mut());
+                if let Some(peer) = peer
+                    && offer(&mut peer.candidates, &addresses)
+                {
+                    peer.eager = now + EAGER;
+                }
+            }
+            Message::Relay(to, payload) => {
+                let (origin, player) = (peer.address, peer.player);
+                let allowed =
+                    matches!(path, Path::Direct(_)) && spend(&mut peer.relays, RELAY_BUDGET, now);
+                let fellow = |target: &usize| {
+                    let peer = self.peers[*target].as_ref();
+                    peer.is_some_and(|peer| self.together(&player, &peer.player))
+                };
+                let target = self.slot(to);
+                let target = target.filter(|target| allowed && *target != slot && fellow(target));
+                let direct = target.and_then(|target| self.peers[target].as_ref()?.direct);
+                if let (Some(target), Some(direct)) = (target, direct) {
+                    let forwarded = Message::Relayed(origin, payload);
+                    self.send(target, &forwarded, Path::Direct(direct), wire);
+                }
+            }
+            Message::Relayed(from, payload) => {
+                let relay = peer.address;
+                let origin = self.slot(from).filter(|origin| *origin != slot);
+                if let (Some(origin), Path::Direct(_)) = (origin, path) {
+                    self.receive(origin, payload, Path::Via(relay), now, wire);
+                }
+            }
+            Message::Bye => {
+                peer.tunnel = Tunn::new(
+                    self.secret.clone(),
+                    PublicKey::from(peer.public.0),
+                    None,
+                    None,
+                    slot as u32 ^ self.mask,
+                    Some(self.guard.clone()),
+                );
+                (peer.direct, peer.asked, peer.relay, peer.relayed) = (None, None, None, false);
+                (peer.played, peer.apart, peer.gone) = (None, false, true);
+                (peer.eager, peer.knocked) = (now, Some(now));
+            }
+            _ => {}
+        }
+    }
+
+    fn farewell(&self, tunnel: &Key) -> impl Iterator<Item = Key> {
+        let open = self.joining.is_none();
+        let parted = self
+            .farewells
+            .iter()
+            .filter(move |(_, host)| open && host == tunnel);
+        parted.map(|(network, _)| *network)
+    }
+
+    fn seat(
+        &mut self,
+        public: [u8; 32],
+        from: SocketAddr,
+        opening: &[u8],
+        network: Option<usize>,
+        now: Instant,
+    ) -> Option<usize> {
+        let held =
+            |guest: &Option<Guest>| guest.as_ref().is_some_and(|guest| guest.public == public);
+        let known = self.guests.iter().position(held);
+        if let Some(guest) = known.and_then(|seat| self.guests[seat].as_mut()) {
+            if guest.from == from {
+                guest.opening = opening.to_vec();
+                return known;
+            }
+            let told = guest.notice && guest.served.is_some();
+            if guest.opening == opening || told {
+                return None;
+            }
+        }
+        let near = |guest: &Guest| source(guest.from.ip()) == source(from.ip());
+        let seated = |seat: &usize| self.guests[*seat].as_ref();
+        let theirs = (0..GUEST_LIMIT).filter(|seat| seated(seat).is_some_and(near));
+        let home = known.filter(|seat| seated(seat).is_some_and(near));
+        let crowded = home.is_none() && theirs.clone().count() >= SOURCE_SEATS;
+        let lease = |seat: &usize| seated(seat).map(|guest| guest.lease);
+        let seat = if crowded {
+            theirs.min_by_key(lease)?
+        } else {
+            let free = self.guests.iter().position(Option::is_none);
+            let oldest = || (0..GUEST_LIMIT).min_by_key(lease);
+            known.or(free).or_else(oldest)?
+        };
+        if let Some(left) = known.filter(|left| *left != seat) {
+            self.guests[left] = None;
+        }
+        let theirs = PublicKey::from(public);
+        let index = (GUESTS + seat as u32) ^ self.mask;
+        let (own, guard, token, boot) = match network.map(|entry| &self.hosting[entry]) {
+            Some(entry) => (
+                entry.boot.clone(),
+                entry.boot_guard.clone(),
+                entry.token,
+                *entry.boot_public.as_bytes(),
+            ),
+            None => (self.secret.clone(), self.guard.clone(), [0; 32], [0; 32]),
+        };
+        self.guests[seat] = Some(Guest {
+            public,
+            tunnel: Tunn::new(own, theirs, None, None, index, Some(guard)),
+            from,
+            opening: opening.to_vec(),
+            notice: network.is_none(),
+            lease: now,
+            served: None,
+            token,
+            boot,
+        });
+        Some(seat)
+    }
+
+    fn show(&mut self, seat: usize, message: &Message<'_>, wire: &mut impl Wire) {
+        let Some(guest) = &mut self.guests[seat] else {
+            return;
+        };
+        let packet = message::build(message, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED);
+        let mut buffer = [0; BUFFER];
+        if let Some(sealed) = seal(&mut guest.tunnel, &packet, &mut buffer) {
+            wire.send(guest.from, sealed);
+        }
+    }
+
+    fn usher(
+        &mut self,
+        seat: usize,
+        datagram: &[u8],
+        from: SocketAddr,
+        now: Instant,
+        wire: &mut impl Wire,
+    ) {
+        let Some(guest) = self.guests.get_mut(seat).and_then(Option::as_mut) else {
+            return;
+        };
+        if guest.from != from {
+            return;
+        }
+        let mut buffer = [0; BUFFER];
+        let (opened, _) = drain(
+            &mut guest.tunnel,
+            from.ip(),
+            datagram,
+            &mut buffer,
+            |reply| {
+                wire.send(from, reply);
+            },
+        );
+        if guest.notice {
+            if guest.served.is_none() && opened.is_some() {
+                guest.served = Some(now);
+                let stranger = Bytes(guest.public);
+                let held = self.rosters.iter().chain(&self.buried);
+                let marked = held.filter(|roster| roster.gone(&stranger));
+                let lists: Vec<Vec<u8>> = marked.map(|roster| roster.bytes().to_vec()).collect();
+                for list in &lists {
+                    self.show(seat, &Message::List(list), wire);
+                }
+                let left: Vec<Key> = self.farewell(&stranger).collect();
+                for network in left {
+                    self.show(seat, &Message::Leave(network), wire);
+                }
+            }
+            return;
+        }
+        let Some(length) = opened else {
+            return;
+        };
+        let Some(Message::Join(proof, player, name)) = message::parse(&buffer[..length]) else {
+            return;
+        };
+        let rested = |at: Instant| now.duration_since(at) >= GUEST_PAUSE;
+        if !guest.served.is_none_or(rested) {
+            return;
+        }
+        guest.served = Some(now);
+        let (public, boot, token) = (guest.public, guest.boot, guest.token);
+        let Some(applicant) = self.verified(&public, &boot, &proof, player, name) else {
+            return;
+        };
+        let Some((entry, held)) = self.issued(&token) else {
+            if !self.hosting.iter().any(|entry| entry.token == token) {
+                self.refuse(seat, Refusal::Declined, wire);
+            }
+            return;
+        };
+        let identity = applicant.identity;
+        let accepted =
+            |request: &Request| request.accepted && request.applicant.identity == identity;
+        let (own, network) = (&self.rosters[held], self.rosters[held].network());
+        if own.player(&identity).is_some() || self.hosting[entry].requests.iter().any(accepted) {
+            self.admit(seat, &network, applicant, now, wire);
+        }
+    }
+
+    fn verified(
+        &self,
+        guest: &[u8; 32],
+        boot: &[u8; 32],
+        proof: &Signature,
+        player: Key,
+        name: &str,
+    ) -> Option<Applicant> {
+        let said = transcript(guest, boot);
+        let sound = player != self.identity.key()
+            && named(name)
+            && key::tunnel(&player).is_some()
+            && verify(&player, &said, proof);
+        sound.then(|| Applicant {
+            identity: player,
+            name: name.to_owned(),
+        })
+    }
+
+    fn vouch(&self, seat: usize, decision: &[u8]) -> Option<([u8; 32], Signature)> {
+        let guest = self.guests[seat].as_ref()?;
+        let said = ruling(&guest.public, &guest.boot, decision);
+        Some((guest.token, self.identity.sign(&said)))
+    }
+
+    fn refuse(&mut self, seat: usize, refusal: Refusal, wire: &mut impl Wire) {
+        let code = refusal_code(refusal);
+        if let Some((token, signature)) = self.vouch(seat, &[code]) {
+            let refusal = Message::Refuse(code, self.identity.key(), token, signature);
+            self.show(seat, &refusal, wire);
+        }
+    }
+
+    fn punched(&self, from: SocketAddr) -> Option<usize> {
+        let exact = self
+            .punches
+            .iter()
+            .position(|punch| punch.targets.contains(&from));
+        let near = || {
+            let mut punches = self.punches.iter();
+            punches.position(|punch| punch.targets.iter().any(|target| target.ip() == from.ip()))
+        };
+        exact.or_else(near)
+    }
+
+    fn awaits(&self, from: SocketAddr) -> bool {
+        let near = |address: &SocketAddr| address.ip() == from.ip();
+        let accepted = |request: &Request| request.accepted && request.addresses.iter().any(near);
+        let mut requests = self.hosting.iter().flat_map(|entry| &entry.requests);
+        requests.any(accepted) || self.punched(from).is_some()
+    }
+
+    fn admit(
+        &mut self,
+        seat: usize,
+        network: &Key,
+        applicant: Applicant,
+        now: Instant,
+        wire: &mut impl Wire,
+    ) {
+        let Some(from) = self.guests[seat].as_ref().map(|guest| guest.from) else {
+            return;
+        };
+        let Some((entry, held)) = self.own(network) else {
+            return;
+        };
+        let (player, serial) = (applicant.identity, self.serial);
+        let (own, identity) = (&mut self.rosters[held], &self.hosting[entry].network);
+        let before = own.digest();
+        if let Err(refusal) = own.admit(player, &applicant.name, serial, identity) {
+            return self.refuse(seat, refusal, wire);
+        }
+        let (list, digest) = (own.bytes().to_vec(), own.digest());
+        let requests = &mut self.hosting[entry].requests;
+        requests.retain(|request| request.applicant.identity != player);
+        self.show(seat, &Message::List(&list), wire);
+        if let Some((token, signature)) = self.vouch(seat, &digest) {
+            let welcome = Message::Admit(self.identity.key(), token, signature, digest);
+            self.show(seat, &welcome, wire);
+        }
+        if let Some(guest) = self.guests[seat].as_mut() {
+            guest.lease = now;
+        }
+        if digest != before {
+            self.spread(network, now, wire);
+        }
+        if let Some(awaited) = self.punched(from) {
+            self.punches.remove(awaited);
+        }
+        if let Some(slot) = self.place(&player) {
+            self.hint(slot, &[from], now);
+        }
+        self.events.push(Event::Path(player, from));
+    }
+
+    fn welcome(&mut self, datagram: &[u8], from: SocketAddr, now: Instant, wire: &mut impl Wire) {
+        let Some(joining) = &mut self.joining else {
+            return;
+        };
+        let response = matches!(
+            Tunn::parse_incoming_packet(datagram),
+            Ok(Packet::HandshakeResponse(_))
+        );
+        let mut buffer = [0; BUFFER];
+        let (opened, answered) = drain(
+            &mut joining.tunnel,
+            from.ip(),
+            datagram,
+            &mut buffer,
+            |reply| {
+                wire.send(from, reply);
+            },
+        );
+        if response && answered && joining.from != Some(from) {
+            joining.asked = None;
+            joining.heard = Some(now);
+            joining.from = Some(from);
+        }
+        let Some(length) = opened.filter(|_| joining.from == Some(from)) else {
+            return;
+        };
+        match message::parse(&buffer[..length]) {
+            Some(Message::List(list)) => joining.list = list.to_vec(),
+            Some(Message::Admit(inviter, token, signature, digest)) => {
+                if !joining.vouched(&inviter, &token, &signature, &digest) {
+                    return joining.doubt(true);
+                }
+                let own = self.identity.key();
+                let list = std::mem::take(&mut joining.list);
+                let named = players::digest(&list) == digest;
+                let fits =
+                    |roster: &Roster| roster.host() == inviter && roster.player(&own).is_some();
+                let offered = named.then(|| Roster::parse(&list)).flatten();
+                let Some(offered) = offered.filter(fits) else {
+                    return;
+                };
+                let network = offered.network();
+                let left = joining.left.contains(&network);
+                self.joining = None;
+                if left {
+                    return;
+                }
+                self.farewells.retain(|(left, _)| *left != network);
+                let mut resting = self.resting.iter();
+                if let Some(place) = resting.position(|roster| roster.network() == network) {
+                    let woken = self.resting.remove(place);
+                    self.rosters.push(woken);
+                }
+                let mut rosters = self.rosters.iter_mut();
+                match rosters.find(|roster| roster.network() == network) {
+                    Some(held) => _ = held.take(offered.bytes()),
+                    None => self.rosters.push(offered),
+                }
+                self.reconcile(now);
+                if let Some(slot) = self.place(&inviter) {
+                    self.hint(slot, &[from], now);
+                }
+                self.events.push(Event::Roster(network));
+                self.events.push(Event::Path(inviter, from));
+            }
+            Some(Message::Refuse(code, inviter, token, signature)) => {
+                if !joining.vouched(&inviter, &token, &signature, &[code]) {
+                    return joining.doubt(true);
+                }
+                self.joining = None;
+                self.events.push(Event::Refused(refusal(code)));
+            }
+            _ => {}
+        }
+    }
+
+    fn pursue(&mut self, now: Instant, wire: &mut impl Wire) {
+        let Some(joining) = &mut self.joining else {
+            return;
+        };
+        if now.duration_since(joining.started) > JOIN_PATIENCE {
+            self.joining = None;
+            self.events.push(Event::TimedOut);
+            return;
+        }
+        if joining
+            .heard
+            .is_some_and(|at| now.duration_since(at) > JOIN_REPLY)
+        {
+            joining.doubt(false);
+        }
+        let mut buffer = [0; BUFFER];
+        if let (TunnResult::WriteToNetwork(sealed), Some(from)) =
+            (joining.tunnel.update_timers(&mut buffer), joining.from)
+        {
+            wire.send(from, sealed);
+        }
+        let session = joining.tunnel.time_since_last_handshake().is_some();
+        let host = joining.from.filter(|_| session);
+        let early = joining
+            .asked
+            .is_some_and(|at| now.duration_since(at) < BEAT);
+        let nowhere = host.is_none() && joining.candidates.is_empty();
+        if early || nowhere {
+            return;
+        }
+        joining.asked = Some(now);
+        match host {
+            Some(from) => {
+                if let Some(sealed) = seal(&mut joining.tunnel, &joining.request, &mut buffer) {
+                    wire.send(from, sealed);
+                }
+            }
+            None => {
+                let opening = joining
+                    .tunnel
+                    .format_handshake_initiation(&mut buffer, true);
+                if let TunnResult::WriteToNetwork(opening) = opening {
+                    for target in &joining.candidates {
+                        wire.send(*target, opening);
+                    }
+                }
+            }
+        }
+    }
+
+    fn carrier(&self, slot: usize, now: Instant) -> Option<Ipv4Addr> {
+        let peer = self.peers[slot].as_ref()?;
+        let able = |other: &&Peer| {
+            other.direct.is_some()
+                && other.links.contains(&peer.address)
+                && self.together(&other.player, &peer.player)
+        };
+        let able = self.peers.iter().flatten().filter(able);
+        let mut able = able.map(|other| other.address);
+        let current = peer
+            .relay
+            .filter(|current| able.clone().any(|other| other == *current));
+        let proven = peer.relayed || now.duration_since(peer.trial) <= PATH_SILENCE;
+        match current {
+            Some(current) if proven => Some(current),
+            Some(current) => {
+                let mut after = able.clone().skip_while(|other| *other != current).skip(1);
+                after.next().or_else(|| able.next())
+            }
+            None => able.next(),
+        }
+    }
+
+    fn attend(&mut self, slot: usize, now: Instant, wire: &mut impl Wire) {
+        let Some(peer) = &mut self.peers[slot] else {
+            return;
+        };
+        let mut buffer = [0; BUFFER];
+        let timed = match peer.tunnel.update_timers(&mut buffer) {
+            TunnResult::WriteToNetwork(sealed) => Some(sealed),
+            _ => None,
+        };
+        if peer
+            .asked
+            .is_some_and(|at| now.duration_since(at) > PATH_SILENCE)
+        {
+            if peer.direct.take().is_some() {
+                peer.eager = now + EAGER;
+            }
+            peer.relayed = false;
+        }
+        let player = peer.player;
+        let relay = match peer.direct {
+            Some(_) => None,
+            None => self.carrier(slot, now),
+        };
+        let apart = !self.admits(&player);
+        let Some(peer) = &mut self.peers[slot] else {
+            return;
+        };
+        if peer.relay != relay {
+            (peer.relay, peer.relayed, peer.trial) = (relay, false, now);
+        }
+        let reached = peer.direct.is_some() || peer.relayed;
+        let eager = now < peer.eager;
+        let pause = if eager { BEAT } else { KNOCK_IDLE };
+        let knock = !reached
+            && peer
+                .knocked
+                .is_none_or(|at| now.duration_since(at) >= pause);
+        let settled = !eager && peer.asked.is_none() && peer.told == apart;
+        let quiet = reached && settled && idle(peer, now);
+        let every = if quiet { IDLE } else { BEAT };
+        let ready = peer.tunnel.time_since_last_handshake().is_some()
+            && peer.probed.is_none_or(|at| now.duration_since(at) >= every);
+        let targets = match (ready, peer.direct) {
+            (false, _) => Vec::new(),
+            (true, Some(direct)) => vec![direct],
+            (true, None) => {
+                let search = eager
+                    || peer
+                        .searched
+                        .is_none_or(|at| now.duration_since(at) >= SEARCH_EVERY);
+                if search {
+                    peer.searched = Some(now);
+                    peer.candidates.clone()
+                } else {
+                    Vec::new()
+                }
+            }
+        };
+        let paths: Vec<Path> = match ready {
+            true => targets
+                .into_iter()
+                .map(Path::Direct)
+                .chain(relay.map(Path::Via))
+                .collect(),
+            false => Vec::new(),
+        };
+        if ready {
+            self.round += 1;
+            peer.ping = self.round;
+            peer.probed = Some(now);
+        }
+        if !paths.is_empty() {
+            peer.asked.get_or_insert(now);
+            peer.told = apart;
+        }
+        if let (Some(sealed), Some(path)) = (timed, self.route(slot)) {
+            self.emit(slot, sealed, path, wire);
+        }
+        if knock {
+            self.knock(slot, now, wire);
+        }
+        for path in paths {
+            let ping = Message::Ping(nonce(&self.seed, self.round, path), apart);
+            self.send(slot, &ping, path, wire);
+        }
+    }
+
+    fn pulse(&mut self, now: Instant, wire: &mut impl Wire) {
+        let beats = self.beats;
+        self.beats += 1;
+        let direct: Vec<(usize, Ipv4Addr, Vec<bool>, bool)> = (0..self.peers.len())
+            .filter_map(|slot| {
+                let peer = self.peers[slot].as_ref()?;
+                let held = self.rosters.iter();
+                let listed = held.map(|roster| roster.player(&peer.player).is_some());
+                let quiet = idle(peer, now);
+                peer.direct
+                    .map(|_| (slot, peer.address, listed.collect(), quiet))
+            })
+            .collect();
+        let together = |first: &[bool], second: &[bool]| {
+            let mut both = first.iter().zip(second);
+            both.any(|(first, second)| *first && *second)
+        };
+        let due = |every: u64, quiet: bool| match quiet {
+            true => beats.is_multiple_of(IDLE_BEATS),
+            false => beats.is_multiple_of(every),
+        };
+        if beats.is_multiple_of(HELLO_BEATS) {
+            for (slot, ..) in &direct {
+                self.tell(*slot, &Message::Hello(self.shared.clone()), wire);
+            }
+        }
+        if beats.is_multiple_of(DIGEST_BEATS) {
+            for slot in 0..self.peers.len() {
+                let peer = self.peers[slot].as_ref();
+                let reached = peer.filter(|peer| peer.direct.is_some() || peer.relayed);
+                if reached.is_some_and(|peer| due(DIGEST_BEATS, idle(peer, now))) {
+                    self.share(slot, wire);
+                }
+            }
+            self.introduce(now, wire);
+        }
+        if !beats.is_multiple_of(LINKS_BEATS) && !beats.is_multiple_of(IDLE_BEATS) {
+            return;
+        }
+        for (first, _, listed, quiet) in &direct {
+            let Some(asked) = self.peers[*first].as_ref() else {
+                continue;
+            };
+            let fellows = direct
+                .iter()
+                .filter(|(_, _, other, _)| together(listed, other));
+            let links: Vec<Ipv4Addr> = fellows.clone().map(|(_, address, ..)| *address).collect();
+            let strangers = fellows
+                .filter(|(second, address, ..)| first != second && !asked.links.contains(address));
+            let meetings: Vec<(Ipv4Addr, Vec<SocketAddr>)> = strangers
+                .filter_map(|(second, address, ..)| {
+                    let wanted = self.peers[*second].as_ref()?;
+                    let mut addresses = wanted.shared.clone();
+                    merge(&mut addresses, wanted.direct.as_slice());
+                    Some((*address, addresses))
+                })
+                .collect();
+            let settled = meetings.is_empty() && asked.reported == links;
+            if !due(LINKS_BEATS, *quiet && settled) {
+                continue;
+            }
+            self.report(*first, links, wire);
+            for (address, addresses) in meetings {
+                self.tell(*first, &Message::Meet(address, addresses), wire);
+            }
+        }
+    }
+
+    pub fn depart(&mut self, wire: &mut impl Wire) {
+        self.inform((0..self.peers.len()).collect(), &Message::Bye, wire);
+    }
+
+    fn inform(&mut self, mut slots: Vec<usize>, message: &Message<'_>, wire: &mut impl Wire) {
+        slots.sort_by_key(|slot| {
+            let peer = self.peers[*slot].as_ref();
+            peer.is_some_and(|peer| peer.direct.is_some())
+        });
+        for slot in slots {
+            self.tell(slot, message, wire);
+        }
+    }
+
+    pub fn tick(&mut self, now: Instant, wire: &mut impl Wire) {
+        self.guard.reset_count();
+        for entry in &mut self.hosting {
+            entry.boot_guard.reset_count();
+            entry.requests.retain(|request| request.until > now);
+        }
+        self.punches.retain(|punch| punch.until > now);
+        for punch in self.punches.iter_mut().filter(|punch| now >= punch.next) {
+            punch.next = now + BEAT;
+            for target in &punch.targets {
+                wire.send(*target, &PUNCH);
+            }
+        }
+        for seat in &mut self.guests {
+            let Some(guest) = seat else {
+                continue;
+            };
+            let mut buffer = [0; BUFFER];
+            if let TunnResult::WriteToNetwork(sealed) = guest.tunnel.update_timers(&mut buffer) {
+                wire.send(guest.from, sealed);
+            }
+            if now.duration_since(guest.lease) > GUEST_LIFE {
+                *seat = None;
+            }
+        }
+        self.pursue(now, wire);
+        for slot in 0..self.peers.len() {
+            self.attend(slot, now, wire);
+        }
+        if self.beat.is_none_or(|at| now.duration_since(at) >= BEAT) {
+            self.beat = Some(now);
+            self.sources.clear();
+            self.pulse(now, wire);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use super::*;
+    use crate::filter::{DISCOVERY, MATCH};
+    use crate::key::tests::secret;
+    use crate::packet::tests::{datagram, request};
+    use crate::players::tests::{fresh, twins};
+
+    const SEARCH: u16 = 50000;
+    const LAST: Ipv4Addr = Ipv4Addr::new(10, 186, 255, 255);
+
+    #[derive(Default)]
+    struct Out {
+        sent: VecDeque<(SocketAddr, Vec<u8>)>,
+        frames: Vec<Vec<u8>>,
+    }
+
+    impl Wire for Out {
+        fn send(&mut self, to: SocketAddr, datagram: &[u8]) {
+            self.sent.push_back((to, datagram.to_vec()));
+        }
+
+        fn deliver(&mut self, frame: &[u8]) {
+            self.frames.push(frame.to_vec());
+        }
+    }
+
+    struct Node {
+        core: Core,
+        out: Out,
+        secret: Vec<u8>,
+        networks: Vec<Vec<u8>>,
+        buried: Vec<Roster>,
+        public: SocketAddr,
+        open: bool,
+        approving: bool,
+        reached: Vec<SocketAddr>,
+        events: Vec<Event>,
+        posted: Option<[u8; 32]>,
+    }
+
+    struct Net {
+        nodes: Vec<Node>,
+        now: Instant,
+        start: Instant,
+        cut: Vec<(usize, usize)>,
+    }
+
+    fn station(node: usize) -> Mac {
+        [2, 0, 0, 0, 0, node as u8 + 1]
+    }
+
+    fn name(node: usize) -> String {
+        format!("Player{node}")
+    }
+
+    impl Core {
+        fn first(&self) -> Key {
+            self.hosting[0].network.key()
+        }
+    }
+
+    fn fill(core: &mut Core, name: &str) {
+        let (entry, held) = core.own(&core.first()).unwrap();
+        let (roster, identity) = (&mut core.rosters[held], &core.hosting[entry].network);
+        while roster.players().len() < NETWORK_LIMIT {
+            let guest = fresh(roster);
+            roster.admit(guest.key(), name, 1, identity).unwrap();
+        }
+    }
+
+    fn founding(secret: &[u8]) -> Vec<u8> {
+        key::derive::<32>(secret, b"network").to_vec()
+    }
+
+    fn hosted(secret: &[u8]) -> Identity {
+        Identity::new(&founding(secret)).unwrap()
+    }
+
+    fn core(secret: &[u8], node: usize, now: Instant) -> Core {
+        let (identity, network) = (Identity::new(secret).unwrap(), hosted(secret));
+        let roster = Roster::found(&network, identity.key(), &name(node), 1).unwrap();
+        let seed = [node as u8 + 1; 32];
+        let mut core = Core::new(
+            identity,
+            vec![network],
+            &[],
+            &name(node),
+            vec![roster],
+            &[],
+            Vec::new(),
+            seed,
+            1,
+            now,
+        );
+        core.attach(station(node));
+        core.events();
+        core
+    }
+
+    fn bare(secret: &[u8], node: usize, now: Instant) -> Core {
+        let identity = Identity::new(secret).unwrap();
+        let seed = [node as u8 + 1; 32];
+        let mut core = Core::new(
+            identity,
+            Vec::new(),
+            &[],
+            &name(node),
+            Vec::new(),
+            &[],
+            Vec::new(),
+            seed,
+            1,
+            now,
+        );
+        core.attach(station(node));
+        core
+    }
+
+    fn distinct(count: usize) -> Vec<Vec<u8>> {
+        let mut secrets: Vec<(Ipv4Addr, Vec<u8>)> = Vec::new();
+        while secrets.len() < count {
+            let secret = secret();
+            let address = players::home(&Identity::new(&secret).unwrap().key());
+            if secrets.iter().all(|(held, _)| *held != address) {
+                secrets.push((address, secret));
+            }
+        }
+        secrets.into_iter().map(|(_, secret)| secret).collect()
+    }
+
+    fn wrap(packet: &[u8]) -> Vec<u8> {
+        let mut room = [0; ETHERNET + PACKET_LIMIT];
+        packet::frame(EVERYONE, Mac::default(), packet, &mut room).to_vec()
+    }
+
+    impl Net {
+        fn new(open: &[bool]) -> Self {
+            let now = Instant::now();
+            let node = |(index, (open, secret)): (usize, (&bool, Vec<u8>))| Node {
+                core: core(&secret, index, now),
+                out: Out::default(),
+                networks: vec![founding(&secret)],
+                buried: Vec::new(),
+                secret,
+                public: format!("203.0.113.{}:4000", index + 1).parse().unwrap(),
+                open: *open,
+                approving: true,
+                reached: Vec::new(),
+                events: Vec::new(),
+                posted: None,
+            };
+            let nodes = open.iter().zip(distinct(open.len())).enumerate();
+            Self {
+                nodes: nodes.map(node).collect(),
+                now,
+                start: now,
+                cut: Vec::new(),
+            }
+        }
+
+        fn rebirth(&mut self, node: usize, secret: Vec<u8>) {
+            self.nodes[node].core = core(&secret, node, self.now);
+            self.nodes[node].networks = vec![founding(&secret)];
+            self.nodes[node].secret = secret;
+        }
+
+        fn strip(&mut self, node: usize) {
+            let held = &mut self.nodes[node];
+            held.core = bare(&held.secret, node, self.now);
+            held.networks.clear();
+        }
+
+        fn create(&mut self, node: usize) -> Key {
+            let seed = secret();
+            let network = Identity::new(&seed).unwrap();
+            let (key, mut created) = (network.key(), false);
+            self.act(node, |core, now, out| {
+                created = core.create(network, now, out)
+            });
+            assert!(created);
+            self.nodes[node].networks.push(seed);
+            key
+        }
+
+        fn delete(&mut self, node: usize, network: &Key) -> Option<Roster> {
+            let mut list = None;
+            self.act(node, |core, now, out| list = core.delete(network, now, out));
+            let held = &mut self.nodes[node];
+            held.networks
+                .retain(|seed| Identity::new(seed).unwrap().key() != *network);
+            if let Some(list) = list.as_ref().filter(|list| list.marked()) {
+                held.buried.push(list.clone());
+                let excess = held.buried.len().saturating_sub(BURIED);
+                held.buried.drain(..excess);
+                held.core.set_buried(&held.buried);
+            }
+            list
+        }
+
+        fn network(size: usize) -> Self {
+            let mut net = Self::new(&vec![true; size]);
+            for guest in 1..size {
+                net.join(guest, 0);
+                net.tick(5);
+            }
+            net.tick(5);
+            net
+        }
+
+        fn pump(&mut self) {
+            self.deliver(|_, _, _| false);
+        }
+
+        fn deliver(&mut self, mut lost: impl FnMut(usize, usize, &[u8]) -> bool) {
+            while let Some(sender) = self.nodes.iter().position(|node| !node.out.sent.is_empty()) {
+                let (to, datagram) = self.nodes[sender].out.sent.pop_front().unwrap();
+                let from = self.nodes[sender].public;
+                if !self.nodes[sender].reached.contains(&to) {
+                    self.nodes[sender].reached.push(to);
+                }
+                let Some(receiver) = self.nodes.iter().position(|node| node.public == to) else {
+                    continue;
+                };
+                let node = &mut self.nodes[receiver];
+                let passes = node.open || node.reached.contains(&from);
+                let cut = self.cut.contains(&(sender, receiver));
+                if passes && !cut && !lost(sender, receiver, &datagram) {
+                    node.core.datagram(from, &datagram, self.now, &mut node.out);
+                    node.events.extend(node.core.events());
+                }
+            }
+        }
+
+        fn tick(&mut self, seconds: u64) {
+            for _ in 0..seconds {
+                let now = self.now;
+                for node in self.nodes.iter_mut().filter(|node| node.approving) {
+                    let core = &mut node.core;
+                    let hosting = core.hosting.iter().map(|entry| entry.network.key());
+                    for network in hosting.collect::<Vec<Key>>() {
+                        for applicant in core.applicants(&network) {
+                            core.decide(&network, &applicant.identity, true, now);
+                        }
+                    }
+                }
+                self.round(|_, _, _| false);
+            }
+        }
+
+        fn round(&mut self, lost: impl FnMut(usize, usize, &[u8]) -> bool) {
+            self.now += BEAT;
+            self.post();
+            for node in &mut self.nodes {
+                node.core.tick(self.now, &mut node.out);
+                node.events.extend(node.core.events());
+            }
+            self.deliver(lost);
+            self.answer();
+        }
+
+        fn letter(&self, node: usize) -> Option<Letter> {
+            let node = &self.nodes[node];
+            let joining = node.core.joining.as_ref()?;
+            Some(Letter {
+                guest: joining.guest,
+                key: node.core.key(),
+                proof: joining.proof,
+                name: node.core.name.clone(),
+                addresses: vec![node.public],
+                created: joining.started.duration_since(self.start).as_millis() as i64,
+            })
+        }
+
+        fn post(&mut self) {
+            for guest in 0..self.nodes.len() {
+                let joining = self.nodes[guest].core.joining.as_ref();
+                let asked = joining.map(|joining| (joining.secret, joining.guest));
+                let posted = asked.map(|(_, guest)| guest);
+                if std::mem::replace(&mut self.nodes[guest].posted, posted) == posted {
+                    continue;
+                }
+                let (Some((secret, _)), Some(letter)) = (asked, self.letter(guest)) else {
+                    continue;
+                };
+                for node in &mut self.nodes {
+                    let own = node.core.key();
+                    let mut tokens = node.core.tokens().into_iter();
+                    if let Some(token) = tokens.find(|token| invite(token, &own) == secret) {
+                        node.core.ask(&token, letter, self.now);
+                        node.events.extend(node.core.events());
+                        break;
+                    }
+                }
+            }
+        }
+
+        fn ask(&mut self, seed: u8) -> Key {
+            let identity = Identity::new(&secret()).unwrap();
+            let guest = [seed; 32];
+            let core = &mut self.nodes[0].core;
+            let (token, boot) = (core.hosting[0].token, core.hosting[0].boot_public);
+            let said = transcript(&guest, boot.as_bytes());
+            let letter = Letter {
+                guest,
+                key: identity.key(),
+                proof: identity.sign(&said),
+                name: name(usize::from(seed)),
+                addresses: Vec::new(),
+                created: 0,
+            };
+            core.ask(&token, letter, self.now);
+            identity.key()
+        }
+
+        fn hand(&mut self, letter: Letter) {
+            let token = self.nodes[0].core.hosting[0].token;
+            self.nodes[0].core.ask(&token, letter, self.now);
+        }
+
+        fn accept(&mut self, host: usize, addresses: Vec<SocketAddr>) {
+            let network = self.id(host);
+            self.nodes[host].core.accept(network, addresses, self.now);
+        }
+
+        fn renew(&mut self, host: usize) {
+            let network = self.id(host);
+            self.nodes[host].core.renew(&network);
+        }
+
+        fn answer(&mut self) {
+            let mut replies = Vec::new();
+            for node in &mut self.nodes {
+                node.events.extend(node.core.events());
+                let reply = |event: &mut Event| matches!(event, Event::Reply(..));
+                let from = node.public;
+                replies.extend(node.events.extract_if(.., reply).map(|event| (from, event)));
+            }
+            for (host, event) in replies {
+                let Event::Reply(guest, verdict) = event else {
+                    continue;
+                };
+                let asking = |node: &&mut Node| {
+                    let joining = node.core.joining.as_ref();
+                    joining.is_some_and(|joining| joining.guest == guest)
+                };
+                let Some(node) = self.nodes.iter_mut().find(asking) else {
+                    continue;
+                };
+                match verdict {
+                    Verdict::Seen => {}
+                    Verdict::Accepted => node.core.approach(guest, &[host]),
+                    Verdict::Refused(refusal) => node.core.refused(guest, refusal),
+                }
+                node.events.extend(node.core.events());
+            }
+        }
+
+        fn decide(&mut self, host: usize, guest: usize, accept: bool) {
+            let network = self.id(host);
+            self.decide_in(host, &network, guest, accept);
+        }
+
+        fn decide_in(&mut self, host: usize, network: &Key, guest: usize, accept: bool) {
+            let (applicant, now) = (self.key(guest), self.now);
+            self.nodes[host]
+                .core
+                .decide(network, &applicant, accept, now);
+        }
+
+        fn knock(&mut self, seed: u8, target: PublicKey, from: SocketAddr) {
+            let secret = StaticSecret::from([seed; 32]);
+            let mut tunnel = Tunn::new(secret, target, None, None, 1, None);
+            let mut buffer = [0; BUFFER];
+            let opening = tunnel.format_handshake_initiation(&mut buffer, true);
+            if let TunnResult::WriteToNetwork(opening) = opening {
+                let node = &mut self.nodes[0];
+                node.core.datagram(from, opening, self.now, &mut node.out);
+            }
+        }
+
+        fn join(&mut self, guest: usize, host: usize) {
+            let network = self.id(host);
+            self.join_to(guest, host, &network);
+        }
+
+        fn join_to(&mut self, guest: usize, host: usize, network: &Key) {
+            let secret = *self.nodes[host].core.invite(network).unwrap();
+            let node = &mut self.nodes[guest];
+            node.core.join(&secret, 7, self.now);
+        }
+
+        fn act(&mut self, node: usize, act: impl FnOnce(&mut Core, Instant, &mut Out)) {
+            let node = &mut self.nodes[node];
+            act(&mut node.core, self.now, &mut node.out);
+            node.events.extend(node.core.events());
+            self.pump();
+        }
+
+        fn restart(&mut self, node: usize) {
+            let core = &self.nodes[node].core;
+            let rosters = [core.rosters(), core.resting()].concat();
+            let off: Vec<Key> = core.resting().iter().map(Roster::network).collect();
+            self.resume(node, rosters, &off);
+        }
+
+        fn resume(&mut self, node: usize, rosters: Vec<Roster>, off: &[Key]) {
+            let mut known = Vec::new();
+            for event in self.events(node) {
+                if let Event::Path(player, address) = event {
+                    known.push((player, vec![address]));
+                }
+            }
+            self.reboot(node, rosters, off, known);
+        }
+
+        fn reboot(&mut self, node: usize, rosters: Vec<Roster>, off: &[Key], known: Known) {
+            let held = &mut self.nodes[node];
+            let identity = Identity::new(&held.secret).unwrap();
+            let hosted = held
+                .networks
+                .iter()
+                .map(|seed| Identity::new(seed).unwrap());
+            let (name, seed) = (held.core.name.clone(), [node as u8 + 101; 32]);
+            let hosted = hosted.collect();
+            held.core = Core::new(
+                identity,
+                hosted,
+                &[],
+                &name,
+                rosters,
+                off,
+                known,
+                seed,
+                1,
+                self.now,
+            );
+            held.core.set_buried(&held.buried);
+            held.core.attach(station(node));
+            held.out = Out::default();
+        }
+
+        fn events(&mut self, node: usize) -> Vec<Event> {
+            std::mem::take(&mut self.nodes[node].events)
+        }
+
+        fn address(&self, node: usize) -> Ipv4Addr {
+            self.nodes[node].core.address()
+        }
+
+        fn key(&self, node: usize) -> Key {
+            self.nodes[node].core.key()
+        }
+
+        fn id(&self, host: usize) -> Key {
+            self.nodes[host].core.first()
+        }
+
+        fn ids(&self, host: usize) -> Vec<Key> {
+            let hosting = self.nodes[host].core.hosting.iter();
+            hosting.map(|entry| entry.network.key()).collect()
+        }
+
+        fn code(&self, host: usize) -> Secret {
+            *self.nodes[host].core.invite(&self.id(host)).unwrap()
+        }
+
+        fn list(&self, node: usize, network: &Key) -> Option<&Roster> {
+            let mut held = self.nodes[node].core.rosters().iter();
+            held.find(|roster| roster.network() == *network)
+        }
+
+        fn roster(&self, node: usize, host: usize) -> Option<&Roster> {
+            self.list(node, &self.id(host))
+        }
+
+        fn holds(&self, node: usize, host: usize) -> bool {
+            self.roster(node, host).is_some()
+        }
+
+        fn listed(&self, node: usize, network: &Key) -> Vec<String> {
+            let players = self.nodes[node].core.players(network);
+            let mut names: Vec<String> =
+                players.into_iter().map(|(player, _)| player.name).collect();
+            names.sort();
+            names
+        }
+
+        fn names(&self, node: usize, host: usize) -> Vec<String> {
+            self.listed(node, &self.id(host))
+        }
+
+        fn player(&self, node: usize, other: usize) -> &Player {
+            let (core, wanted) = (&self.nodes[node].core, self.key(other));
+            let mut listed = core.rosters().iter().flat_map(Roster::players);
+            listed.find(|player| player.key == wanted).unwrap()
+        }
+
+        fn peer(&self, node: usize, other: usize) -> &Peer {
+            let core = &self.nodes[node].core;
+            core.peers[core.slot(self.address(other)).unwrap()]
+                .as_ref()
+                .unwrap()
+        }
+
+        fn link(&self, node: usize, other: usize) -> Link {
+            self.nodes[node].core.link(self.player(node, other))
+        }
+
+        fn shown(&self, node: usize, other: usize) -> Link {
+            self.nodes[node].core.status(self.player(node, other))
+        }
+
+        fn emitted(&mut self, from: usize) -> usize {
+            let search = datagram(self.address(from), LAST, SEARCH, DISCOVERY, b"search");
+            let (now, mut out) = (self.now, Out::default());
+            self.nodes[from].core.frame(&wrap(&search), now, &mut out);
+            out.sent.len()
+        }
+
+        fn reached(&mut self, from: usize) -> Vec<usize> {
+            for node in 0..self.nodes.len() {
+                self.frames(node);
+            }
+            self.send(from, LAST, (SEARCH, DISCOVERY), b"search");
+            let nodes = 0..self.nodes.len();
+            nodes
+                .filter(|node| !self.frames(*node).is_empty())
+                .collect()
+        }
+
+        fn sent(
+            &mut self,
+            rounds: u64,
+            (from, to): (usize, usize),
+            play: Option<usize>,
+            messages: &[Message<'_>],
+        ) -> Vec<usize> {
+            let sealed = |message| message::build(message, LAST, LAST).len() + TUNNEL_OVERHEAD;
+            let sizes: Vec<usize> = messages.iter().map(sealed).collect();
+            let mut sent = vec![0; sizes.len()];
+            for _ in 0..rounds {
+                if let Some(player) = play {
+                    let other = if player == from { to } else { from };
+                    let target = self.address(other);
+                    self.send(player, target, (MATCH, MATCH), b"game");
+                }
+                self.round(|sender, receiver, datagram| {
+                    for (size, sent) in sizes.iter().zip(&mut sent) {
+                        let found = (sender, receiver) == (from, to) && datagram.len() == *size;
+                        *sent += usize::from(found);
+                    }
+                    false
+                });
+            }
+            sent
+        }
+
+        fn send(&mut self, from: usize, to: Ipv4Addr, ports: (u16, u16), body: &[u8]) -> Vec<u8> {
+            let packet = datagram(self.address(from), to, ports.0, ports.1, body);
+            self.act(from, |core, now, out| core.frame(&wrap(&packet), now, out));
+            packet
+        }
+
+        fn inject(&mut self, from: usize, to: usize, packet: &[u8]) {
+            let target = self.address(to);
+            self.act(from, |core, now, out| {
+                let slot = core.slot(target).unwrap();
+                core.carry(slot, packet, now, out);
+            });
+        }
+
+        fn frames(&mut self, node: usize) -> Vec<Vec<u8>> {
+            std::mem::take(&mut self.nodes[node].out.frames)
+        }
+
+        fn named(&self, node: usize, host: usize, name: &str) -> bool {
+            self.names(node, host).iter().any(|listed| listed == name)
+        }
+
+        fn part(&mut self, node: usize, host: usize) -> (Key, Key) {
+            let (network, mut left) = (self.id(host), None);
+            self.act(node, |core, now, out| left = core.leave(&network, now, out));
+            let farewell = (network, left.unwrap());
+            self.nodes[node].core.set_farewells(&[farewell]);
+            farewell
+        }
+    }
+
+    const HISTORIES: u64 = 40;
+
+    struct Desk {
+        known: Vec<Known>,
+        farewells: Vec<Vec<(Key, Key)>>,
+        names: Vec<String>,
+    }
+
+    impl Desk {
+        fn settle(&mut self, net: &mut Net) {
+            for node in 0..net.nodes.len() {
+                for event in net.events(node) {
+                    match event {
+                        Event::Path(player, address) => {
+                            self.known[node].retain(|(known, _)| *known != player);
+                            self.known[node].push((player, vec![address]));
+                        }
+                        Event::Roster(network) => {
+                            self.farewells[node].retain(|(left, _)| *left != network);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        fn part(&mut self, net: &mut Net, node: usize, network: Key) {
+            let farewells = &mut self.farewells[node];
+            net.act(node, |core, now, out| {
+                if let Some(left) = core.leave(&network, now, out) {
+                    farewells.push((network, left));
+                    core.set_farewells(farewells);
+                }
+            });
+        }
+
+        fn restart(&mut self, net: &mut Net, node: usize) {
+            let core = &net.nodes[node].core;
+            let rosters = [core.rosters(), core.resting()].concat();
+            let off: Vec<Key> = core.resting().iter().map(Roster::network).collect();
+            net.reboot(node, rosters, &off, self.known[node].clone());
+            net.nodes[node].core.set_farewells(&self.farewells[node]);
+        }
+    }
+
+    #[test]
+    fn random_histories_end_with_one_list_for_everyone_who_is_in() {
+        const NODES: usize = 6;
+        const HOSTS: usize = 2;
+        const DELETES: usize = 8;
+        let admits = |net: &Net, node: usize, other: usize| {
+            let mut locked = net.nodes[node].core.rosters().iter();
+            locked.all(|roster| !roster.locked() || roster.player(&net.key(other)).is_some())
+        };
+        let mut together = 0;
+        for seed in 0..HISTORIES {
+            let mut state = (seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut draw = |limit: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % limit as u64) as usize
+            };
+            let mut net = Net::new(&[true; NODES]);
+            for host in 0..HOSTS {
+                net.create(host);
+            }
+            for node in HOSTS..NODES {
+                net.strip(node);
+            }
+            let mut desk = Desk {
+                known: vec![Vec::new(); NODES],
+                farewells: vec![Vec::new(); NODES],
+                names: (0..NODES).map(name).collect(),
+            };
+            let (mut deleted, mut deletes) = (Vec::new(), [0; HOSTS]);
+            for _ in 0..40 {
+                let (node, host) = (draw(NODES), draw(HOSTS));
+                let live = net.ids(host);
+                let network = (!live.is_empty()).then(|| live[draw(live.len())]);
+                let held = |network: &Key| net.list(node, network).is_some();
+                let inside = node != host && network.as_ref().is_some_and(held);
+                let key = net.key(node);
+                match (draw(11), network) {
+                    (0 | 1, Some(network)) if node != host && !inside => {
+                        net.join_to(node, host, &network);
+                    }
+                    (2, Some(network)) => {
+                        net.act(host, |core, now, out| core.remove(&network, &key, now, out));
+                    }
+                    (3, Some(network)) if inside => desk.part(&mut net, node, network),
+                    (4, _) => {
+                        let renamed = draw(NODES);
+                        desk.names[renamed] = format!("Name{}", draw(1000));
+                        let name = desk.names[renamed].clone();
+                        net.act(renamed, |core, now, out| core.rename(&name, now, out));
+                    }
+                    (5, _) if draw(3) == 0 => net.cut.clear(),
+                    (5, _) => {
+                        let far = draw(NODES);
+                        net.cut.extend([(node, far), (far, node)]);
+                    }
+                    (6, _) => {
+                        let restarted = draw(NODES);
+                        if draw(2) == 0 {
+                            net.act(restarted, |core, _, out| core.depart(out));
+                        }
+                        desk.restart(&mut net, restarted);
+                    }
+                    (7, Some(network)) => {
+                        let locked = draw(2) == 0;
+                        net.act(host, |core, now, out| core.lock(&network, locked, now, out));
+                    }
+                    (8, _) if live.len() < 2 => {
+                        net.create(host);
+                    }
+                    (9, Some(network)) if deletes[host] < DELETES => {
+                        deletes[host] += 1;
+                        net.delete(host, &network);
+                        deleted.push(network);
+                    }
+                    (10, _) => {
+                        let core = &net.nodes[node].core;
+                        let resting: Vec<Key> =
+                            core.resting().iter().map(Roster::network).collect();
+                        let active: Vec<Key> = core.rosters().iter().map(Roster::network).collect();
+                        if !resting.is_empty() && (active.is_empty() || draw(2) == 0) {
+                            let network = resting[draw(resting.len())];
+                            net.act(node, |core, now, _| core.wake(&network, now));
+                        } else if !active.is_empty() {
+                            let network = active[draw(active.len())];
+                            net.act(node, |core, now, out| core.rest(&network, now, out));
+                        }
+                    }
+                    _ => {}
+                }
+                for _ in 0..=draw(3) {
+                    net.tick(1);
+                    desk.settle(&mut net);
+                }
+            }
+            net.cut.clear();
+            for node in &mut net.nodes {
+                node.core.cancel();
+                let resting: Vec<Key> = node.core.resting().iter().map(Roster::network).collect();
+                for network in resting {
+                    node.core.wake(&network, net.now);
+                }
+            }
+            for _ in 0..300 {
+                net.tick(1);
+                desk.settle(&mut net);
+            }
+            for host in 0..HOSTS {
+                for network in net.ids(host) {
+                    let list = net.list(host, &network).unwrap().clone();
+                    let named = (&list.players()[0].name, &desk.names[host]);
+                    assert_eq!(named.0, named.1, "history {seed}, host {host}");
+                    for node in (0..NODES).filter(|node| *node != host) {
+                        let listed = list.player(&net.key(node));
+                        let held = net.list(node, &network);
+                        let context = format!("history {seed}, host {host}, node {node}");
+                        assert_eq!(listed.is_some(), held.is_some(), "{context}");
+                        if let Some(listed) = listed {
+                            together += 1;
+                            assert_eq!(listed.name, desk.names[node], "{context}");
+                            assert_eq!(held, Some(&list), "{context}");
+                            let links = (net.link(host, node), net.link(node, host));
+                            assert_eq!(links, (Link::Direct, Link::Direct), "{context}");
+                            let playable = admits(&net, host, node) && admits(&net, node, host);
+                            let shown = [Link::Apart, Link::Direct][usize::from(playable)];
+                            let status = (net.shown(host, node), net.shown(node, host));
+                            assert_eq!(status, (shown, shown), "{context}");
+                        }
+                    }
+                }
+            }
+            for node in 0..NODES {
+                let kept = deleted
+                    .iter()
+                    .filter(|network| net.list(node, network).is_some());
+                assert_eq!(kept.count(), 0, "history {seed}, node {node}");
+            }
+        }
+        assert!(together > 0);
+    }
+
+    #[test]
+    fn a_newcomer_joins_through_a_reachable_host() {
+        let mut net = Net::new(&[true, false]);
+        net.join(1, 0);
+        assert!(net.nodes[1].core.joining());
+        net.tick(7);
+        assert!(!net.nodes[1].core.joining());
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        assert_eq!(net.names(1, 0), [name(0), name(1)]);
+        assert_eq!(net.names(1, 1), [name(1)]);
+        assert_eq!(
+            (net.link(0, 1), net.link(1, 0)),
+            (Link::Direct, Link::Direct)
+        );
+        assert!(net.events(1).contains(&Event::Roster(net.id(0))));
+        assert!(net.events(0).contains(&Event::Roster(net.id(0))));
+        let (host, guest) = (net.address(0), net.address(1));
+        let there = net.send(1, host, (MATCH, MATCH), b"there");
+        assert_eq!(net.frames(0)[0][ETHERNET..], there);
+        let back = net.send(0, guest, (MATCH, MATCH), b"back");
+        assert_eq!(net.frames(1)[0][ETHERNET..], back);
+    }
+
+    #[test]
+    fn a_stored_chain_brings_back_its_code_and_only_new_codes_are_reported() {
+        let (secret, now) = (&distinct(1)[0], Instant::now());
+        let network = hosted(secret).key();
+        let start = |chains: &[(Key, [u8; 32])], seed: u8| {
+            let identity = Identity::new(secret).unwrap();
+            let roster = Roster::found(&hosted(secret), identity.key(), &name(0), 1).unwrap();
+            let (rosters, hosted) = (vec![roster], vec![hosted(secret)]);
+            let seed = [seed; 32];
+            Core::new(
+                identity,
+                hosted,
+                chains,
+                &name(0),
+                rosters,
+                &[],
+                Vec::new(),
+                seed,
+                1,
+                now,
+            )
+        };
+        let mut first = start(&[], 1);
+        assert_eq!(first.events(), [Event::Chain(network)]);
+        let (code, chain) = (
+            *first.invite(&network).unwrap(),
+            first.chain(&network).unwrap(),
+        );
+        let mut again = start(&[(network, chain)], 2);
+        assert!(again.events().is_empty());
+        assert_eq!(*again.invite(&network).unwrap(), code);
+        assert_ne!(*start(&[], 2).invite(&network).unwrap(), code);
+    }
+
+    #[test]
+    fn an_accepted_newcomer_and_its_host_behind_routers_knock_toward_each_other() {
+        let mut net = Net::new(&[false, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(10);
+        assert!(net.nodes[1].core.joining());
+        assert!(net.nodes[0].reached.is_empty() && net.nodes[1].reached.is_empty());
+        net.decide(0, 1, true);
+        assert!(!net.nodes[0].core.punches.is_empty());
+        net.tick(6);
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        assert_eq!(
+            (net.link(0, 1), net.link(1, 0)),
+            (Link::Direct, Link::Direct)
+        );
+        assert!(net.nodes[0].core.punches.is_empty());
+    }
+
+    #[test]
+    fn a_knock_back_takes_three_different_addresses_at_most() {
+        let mut net = Net::new(&[false]);
+        let many: Vec<SocketAddr> = (1..=140)
+            .map(|index| {
+                format!("198.51.100.{}:{}", index % 7 + 1, 4000 + index % 3)
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        let doubled = [many[0], many[0], many[1]];
+        net.accept(0, doubled.to_vec());
+        assert_eq!(net.nodes[0].core.punches[0].targets, [many[0], many[1]]);
+        net.accept(0, many.clone());
+        let targets = &net.nodes[0].core.punches[1].targets;
+        assert_eq!(targets.len(), PUNCH_TARGETS);
+        assert_eq!(targets[..], many[..PUNCH_TARGETS]);
+    }
+
+    #[test]
+    fn knocking_back_goes_to_two_address_sets_at_most_and_once_a_second() {
+        let mut net = Net::new(&[false]);
+        let sets: Vec<Vec<SocketAddr>> = (1..=3)
+            .map(|index| vec![format!("198.51.100.{index}:4000").parse().unwrap()])
+            .collect();
+        let now = net.now;
+        for set in &sets {
+            net.accept(0, set.clone());
+        }
+        let punches = &net.nodes[0].core.punches;
+        assert_eq!(punches.len(), PUNCHES);
+        assert!(punches.iter().all(|punch| punch.targets != sets[0]));
+        let node = &mut net.nodes[0];
+        node.out.sent.clear();
+        for step in 0..8 {
+            node.core
+                .tick(now + Duration::from_millis(250 * step), &mut node.out);
+        }
+        let sent = node
+            .out
+            .sent
+            .iter()
+            .filter(|(_, datagram)| *datagram == PUNCH);
+        assert_eq!(sent.count(), 2 * PUNCHES);
+    }
+
+    #[test]
+    fn a_knock_back_toward_a_player_who_never_comes_ends_with_its_life() {
+        let mut net = Net::new(&[false]);
+        let absent = "198.51.100.7:4000".parse().unwrap();
+        net.accept(0, vec![absent]);
+        net.tick(PUNCH_LIFE.as_secs() - 1);
+        assert!(!net.nodes[0].core.punches.is_empty());
+        net.tick(1);
+        assert!(net.nodes[0].core.punches.is_empty());
+    }
+
+    #[test]
+    fn a_pong_counts_only_from_the_address_its_ping_went_to() {
+        let mut net = Net::network(2);
+        let (host, guest) = (net.address(0), net.address(1));
+        let elsewhere: SocketAddr = "198.51.100.7:4000".parse().unwrap();
+        let slot = net.nodes[0].core.slot(guest).unwrap();
+        let round = net.nodes[0].core.peers[slot].as_ref().unwrap().ping;
+        let real = Path::Direct(net.nodes[1].public);
+        let echoed = nonce(&net.nodes[0].core.seed, round, real);
+        for nonce in [round, echoed] {
+            let mut out = Out::default();
+            let back = net.nodes[1].core.slot(host).unwrap();
+            let target = Path::Direct(net.nodes[0].public);
+            net.nodes[1]
+                .core
+                .send(back, &Message::Pong(nonce, false, None), target, &mut out);
+            let (_, sealed) = out.sent.pop_front().unwrap();
+            let now = net.now;
+            let node = &mut net.nodes[0];
+            node.core.datagram(elsewhere, &sealed, now, &mut node.out);
+        }
+        let peer = net.nodes[0].core.peers[slot].as_ref().unwrap();
+        assert_eq!(peer.direct, Some(net.nodes[1].public));
+    }
+
+    #[test]
+    fn a_join_completes_when_the_lost_list_arrives_with_the_next_round() {
+        let mut net = Net::new(&[true, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(2);
+        net.decide(0, 1, true);
+        net.tick(2);
+        let mut dropped = false;
+        net.round(|sender, receiver, datagram| {
+            let parsed = Tunn::parse_incoming_packet(datagram);
+            let data = matches!(parsed, Ok(Packet::PacketData(_)));
+            (sender, receiver) == (0, 1) && data && !std::mem::replace(&mut dropped, true)
+        });
+        let joining = net.nodes[1].core.joining.as_ref().unwrap();
+        assert!(dropped && joining.list.is_empty());
+        net.tick(2);
+        assert!(!net.nodes[1].core.joining());
+        assert_eq!(net.names(1, 0), [name(0), name(1)]);
+    }
+
+    fn opens(datagram: &[u8]) -> bool {
+        matches!(
+            Tunn::parse_incoming_packet(datagram),
+            Ok(Packet::HandshakeInit(_))
+        )
+    }
+
+    #[test]
+    fn hints_never_make_a_player_knock_more_than_once_a_second() {
+        let mut net = Net::network(2);
+        let guest = net.address(1);
+        net.cut = vec![(0, 1), (1, 0)];
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        let slot = net.nodes[0].core.slot(guest).unwrap();
+        let target: SocketAddr = "198.51.100.7:4000".parse().unwrap();
+        let mut knocks = 0;
+        for _ in 0..8 {
+            net.now += Duration::from_millis(250);
+            let now = net.now;
+            let node = &mut net.nodes[0];
+            node.core.hint(slot, &[target], now);
+            node.core.tick(now, &mut node.out);
+            let sent = node.out.sent.drain(..);
+            knocks += sent
+                .filter(|(to, sent)| *to == target && opens(sent))
+                .count();
+        }
+        assert!(knocks <= 3, "{knocks} openings in two seconds");
+    }
+
+    #[test]
+    fn a_direct_join_leaves_a_pending_knock_back_alone() {
+        let mut net = Net::new(&[true, false, false]);
+        let target = net.nodes[1].public;
+        net.accept(0, vec![target]);
+        net.join(2, 0);
+        net.tick(4);
+        assert_eq!(net.names(0, 0), [name(0), name(2)]);
+        assert!(!net.nodes[0].core.punches.is_empty());
+    }
+
+    #[test]
+    fn a_newcomer_waits_until_the_host_accepts() {
+        let mut net = Net::new(&[true, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(5);
+        assert!(net.nodes[1].core.joining());
+        assert_eq!(net.names(0, 0), [name(0)]);
+        let (host, guest) = (net.nodes[0].public, net.letter(1).unwrap().guest);
+        net.nodes[1].core.approach(guest, &[host]);
+        let applicant = Applicant {
+            identity: net.key(1),
+            name: name(1),
+        };
+        let applicants = [applicant];
+        for _ in 0..JOIN_PATIENCE.as_secs() - 20 {
+            assert_eq!(net.nodes[0].core.applicants(&net.id(0)), applicants);
+            net.tick(1);
+        }
+        assert_eq!(net.names(0, 0), [name(0)]);
+        net.decide(0, 1, true);
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+        net.tick(3);
+        assert!(!net.nodes[1].core.joining());
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        assert!(net.events(1).contains(&Event::Roster(net.id(0))));
+        net.tick(3);
+        net.part(1, 0);
+        assert_eq!(net.names(0, 0), [name(0)]);
+        net.join(1, 0);
+        net.tick(2);
+        assert_eq!(net.nodes[0].core.applicants(&net.id(0)), applicants);
+    }
+
+    #[test]
+    fn a_declined_newcomer_hears_it_and_stays_declined_until_a_new_code() {
+        let mut net = Net::new(&[true, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(3);
+        net.decide(0, 1, false);
+        net.tick(2);
+        assert!(!net.nodes[1].core.joining());
+        assert!(net.events(1).contains(&Event::Refused(Refusal::Declined)));
+        assert_eq!(net.names(0, 0), [name(0)]);
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+        let (secret, now) = (net.code(0), net.now);
+        net.nodes[1].core.join(&secret, 8, now);
+        net.tick(3);
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+        assert!(net.events(1).contains(&Event::Refused(Refusal::Declined)));
+        net.renew(0);
+        let (secret, now) = (net.code(0), net.now);
+        net.nodes[1].core.join(&secret, 9, now);
+        net.tick(3);
+        assert_eq!(net.nodes[0].core.applicants(&net.id(0)).len(), 1);
+    }
+
+    #[test]
+    fn a_locked_network_turns_newcomers_away_and_lets_its_players_back_in() {
+        let mut net = Net::new(&[true, true, true]);
+        net.join(1, 0);
+        net.tick(5);
+        net.nodes[0].approving = false;
+        net.join(2, 0);
+        net.tick(3);
+        assert_eq!(net.nodes[0].core.applicants(&net.id(0)).len(), 1);
+        net.act(0, |core, now, out| core.lock(&core.first(), true, now, out));
+        net.tick(2);
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+        assert!(net.events(2).contains(&Event::Refused(Refusal::Locked)));
+        let (secret, now) = (net.code(0), net.now);
+        net.nodes[2].core.join(&secret, 8, now);
+        net.tick(3);
+        assert!(!net.nodes[2].core.joining());
+        assert!(net.events(2).contains(&Event::Refused(Refusal::Locked)));
+        net.nodes[1].core.join(&secret, 9, now);
+        net.tick(5);
+        assert!(!net.nodes[1].core.joining());
+        assert!(!net.events(1).contains(&Event::Refused(Refusal::Locked)));
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        net.act(0, |core, now, out| {
+            core.lock(&core.first(), false, now, out)
+        });
+        let now = net.now;
+        net.nodes[2].core.join(&secret, 10, now);
+        net.tick(3);
+        assert_eq!(net.nodes[0].core.applicants(&net.id(0)).len(), 1);
+    }
+
+    #[test]
+    fn an_accepted_newcomer_shows_as_accepted_until_it_is_listed() {
+        let mut net = Net::new(&[true, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(3);
+        assert!(net.nodes[0].core.accepted(&net.id(0)).is_empty());
+        net.decide(0, 1, true);
+        let accepted = net.nodes[0].core.accepted(&net.id(0)).into_iter();
+        let accepted: Vec<Key> = accepted.map(|applicant| applicant.identity).collect();
+        assert_eq!(accepted, [net.key(1)]);
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+        net.tick(5);
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        assert!(net.nodes[0].core.accepted(&net.id(0)).is_empty());
+        let (secret, now) = (net.code(0), net.now);
+        net.nodes[1].core.join(&secret, 8, now);
+        let letter = net.letter(1).unwrap();
+        net.hand(letter);
+        assert!(
+            net.nodes[0].core.hosting[0]
+                .requests
+                .iter()
+                .any(|request| request.accepted)
+        );
+        assert!(net.nodes[0].core.accepted(&net.id(0)).is_empty());
+    }
+
+    #[test]
+    fn the_lock_opens_once_the_last_other_player_is_gone() {
+        let mut net = Net::network(3);
+        let (network, first) = (net.id(0), net.key(1));
+        net.act(0, |core, now, out| core.lock(&core.first(), true, now, out));
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &first, now, out)
+        });
+        assert!(net.nodes[0].core.rosters[0].locked());
+        assert!(net.roster(2, 0).unwrap().locked());
+        net.act(2, |core, now, out| {
+            core.leave(&network, now, out);
+        });
+        net.tick(3);
+        assert_eq!(net.names(0, 0), [name(0)]);
+        assert!(!net.nodes[0].core.rosters[0].locked());
+        net.act(0, |core, now, out| core.lock(&core.first(), true, now, out));
+        assert!(!net.nodes[0].core.rosters[0].locked());
+    }
+
+    #[test]
+    fn a_lock_keeps_the_requests_the_host_already_accepted() {
+        let mut net = Net::new(&[true, true, false]);
+        net.join(1, 0);
+        net.tick(5);
+        net.nodes[0].approving = false;
+        net.join(2, 0);
+        net.tick(3);
+        net.decide(0, 2, true);
+        net.act(0, |core, now, out| core.lock(&core.first(), true, now, out));
+        assert!(net.nodes[0].core.rosters[0].locked());
+        net.tick(5);
+        assert_eq!(net.names(0, 0), [name(0), name(1), name(2)]);
+        assert!(!net.events(2).contains(&Event::Refused(Refusal::Locked)));
+    }
+
+    #[test]
+    fn a_locked_network_keeps_its_players_among_themselves() {
+        let mut net = Net::new(&[true; 4]);
+        for (guest, host) in [(1, 0), (2, 0), (1, 3)] {
+            net.join(guest, host);
+            net.tick(5);
+        }
+        net.tick(5);
+        assert_eq!(net.reached(1), [0, 2, 3]);
+        net.act(0, |core, now, out| core.lock(&core.first(), true, now, out));
+        net.tick(2);
+        assert!(net.roster(1, 0).unwrap().locked() && net.roster(2, 0).unwrap().locked());
+        assert_eq!(net.reached(1), [0, 2]);
+        assert_eq!(net.reached(0), [1, 2]);
+        assert!(net.reached(3).is_empty());
+        assert_eq!((net.emitted(1), net.emitted(3)), (2, 0));
+        let packet = datagram(net.address(3), net.address(1), MATCH, MATCH, b"apart");
+        net.inject(3, 1, &packet);
+        assert!(net.frames(1).is_empty());
+        assert_eq!(
+            (net.shown(1, 3), net.shown(3, 1)),
+            (Link::Apart, Link::Apart)
+        );
+        assert_eq!(
+            (net.link(1, 3), net.link(3, 1)),
+            (Link::Direct, Link::Direct)
+        );
+        assert_eq!(
+            (net.shown(1, 0), net.shown(2, 1)),
+            (Link::Direct, Link::Direct)
+        );
+        net.tick(IDLE_BEATS);
+        let ping = [Message::Ping(0, true)];
+        assert_eq!(net.sent(2 * IDLE_BEATS, (1, 3), None, &ping), [2]);
+        assert_eq!(net.shown(3, 1), Link::Apart);
+        net.act(0, |core, now, out| {
+            core.lock(&core.first(), false, now, out)
+        });
+        net.tick(2);
+        assert_eq!(
+            (net.shown(1, 3), net.shown(3, 1)),
+            (Link::Direct, Link::Direct)
+        );
+        assert_eq!(net.reached(3), [1]);
+        assert_eq!(net.reached(1), [0, 2, 3]);
+    }
+
+    #[test]
+    fn a_player_back_from_a_crash_hears_in_the_first_answer_that_a_locked_player_stays_apart() {
+        let mut net = Net::new(&[true; 3]);
+        for (guest, host) in [(1, 0), (1, 2)] {
+            net.join(guest, host);
+            net.tick(5);
+        }
+        net.act(0, |core, now, out| core.lock(&core.first(), true, now, out));
+        net.tick(EAGER.as_secs() + IDLE_BEATS);
+        assert_eq!(
+            (net.shown(1, 2), net.shown(2, 1)),
+            (Link::Apart, Link::Apart)
+        );
+        net.restart(2);
+        net.tick(3);
+        assert_eq!(
+            (net.shown(1, 2), net.shown(2, 1)),
+            (Link::Apart, Link::Apart)
+        );
+        assert!(net.reached(2).is_empty());
+    }
+
+    #[test]
+    fn a_player_in_two_locked_networks_plays_only_with_those_in_both() {
+        let mut net = Net::new(&[true; 4]);
+        for (guest, host) in [(1, 0), (2, 0), (3, 0), (2, 1)] {
+            net.join(guest, host);
+            net.tick(5);
+        }
+        net.tick(5);
+        assert_eq!(net.reached(2), [0, 1, 3]);
+        for host in [0, 1] {
+            net.act(host, |core, now, out| {
+                core.lock(&core.first(), true, now, out)
+            });
+        }
+        net.tick(2);
+        assert_eq!(net.reached(0), [3]);
+        assert_eq!(net.reached(1), [2]);
+        assert_eq!(net.reached(2), [1]);
+        assert_eq!(net.reached(3), [0]);
+        assert_eq!(
+            (net.shown(0, 1), net.shown(1, 0)),
+            (Link::Apart, Link::Apart)
+        );
+        assert_eq!(
+            (net.shown(3, 2), net.shown(2, 3)),
+            (Link::Apart, Link::Apart)
+        );
+        assert_eq!(
+            (net.shown(0, 3), net.shown(2, 1)),
+            (Link::Direct, Link::Direct)
+        );
+        net.cut = vec![(0, 1), (1, 0)];
+        net.tick(IDLE_BEATS + PATH_SILENCE.as_secs() + 6);
+        assert_eq!(
+            (net.link(0, 1), net.shown(0, 1)),
+            (Link::Relayed, Link::Apart)
+        );
+    }
+
+    #[test]
+    fn deleting_a_network_removes_everyone_and_leaves_the_other_network_alone() {
+        let mut net = Net::network(3);
+        let first = net.id(0);
+        let second = net.create(0);
+        net.join_to(1, 0, &second);
+        net.tick(5);
+        let code = *net.nodes[0].core.invite(&second).unwrap();
+        assert_eq!(net.listed(1, &second), [name(0), name(1)]);
+        net.act(0, |core, now, out| {
+            core.lock(&first, true, now, out);
+        });
+        net.events(0);
+        let list = net.delete(0, &first).unwrap();
+        assert!(list.marked());
+        assert_eq!(list.players().len(), 1);
+        net.tick(5);
+        let host = &net.nodes[0].core;
+        assert!(host.invite(&first).is_none() && net.list(0, &first).is_none());
+        assert_eq!(host.tokens().len(), 1);
+        assert!(!net.events(0).contains(&Event::Removed(first)));
+        for guest in [1, 2] {
+            assert!(net.events(guest).contains(&Event::Removed(first)));
+            assert!(net.list(guest, &first).is_none());
+        }
+        assert_eq!(*net.nodes[0].core.invite(&second).unwrap(), code);
+        assert_eq!(net.listed(0, &second), [name(0), name(1)]);
+        assert_eq!(net.listed(1, &second), [name(0), name(1)]);
+        let links = (net.link(0, 1), net.link(1, 0));
+        assert_eq!(links, (Link::Direct, Link::Direct));
+    }
+
+    #[test]
+    fn a_resting_network_says_goodbye_only_to_players_it_alone_shares() {
+        let mut net = Net::new(&[true; 3]);
+        for (guest, host) in [(1, 0), (2, 0), (2, 1)] {
+            net.join(guest, host);
+            net.tick(5);
+        }
+        net.tick(5);
+        let first = net.id(0);
+        assert_eq!(net.reached(1), [0, 2]);
+        net.act(1, |core, now, out| core.rest(&first, now, out));
+        assert!(net.peer(0, 1).gone);
+        assert_eq!(
+            (net.link(0, 1), net.link(2, 1)),
+            (Link::Offline, Link::Direct)
+        );
+        assert_eq!(net.reached(1), [2]);
+        let still = net.send(1, net.address(2), (MATCH, MATCH), b"still");
+        assert_eq!(net.frames(2)[0][ETHERNET..], still);
+        let own = net.key(1);
+        let shown = net.nodes[1].core.players(&first);
+        let offline = |(player, link): &(Player, Option<Link>)| {
+            player.key == own || *link == Some(Link::Offline)
+        };
+        assert!(shown.len() == 3 && shown.iter().all(offline));
+        net.tick(2 * IDLE_BEATS);
+        assert_eq!(net.shown(0, 1), Link::Offline);
+        net.act(1, |core, now, _| core.wake(&first, now));
+        net.tick(SEARCH_EVERY.as_secs() + 2);
+        assert_eq!(
+            (net.link(0, 1), net.link(1, 0)),
+            (Link::Direct, Link::Direct)
+        );
+        assert_eq!(net.reached(1), [0, 2]);
+    }
+
+    #[test]
+    fn a_resting_own_network_keeps_its_code_and_drops_its_requests_quietly() {
+        let mut net = Net::new(&[true, true]);
+        net.nodes[0].approving = false;
+        let (first, code) = (net.id(0), net.code(0));
+        net.join(1, 0);
+        net.tick(3);
+        assert_eq!(net.nodes[0].core.applicants(&first).len(), 1);
+        net.events(0);
+        net.act(0, |core, now, out| core.rest(&first, now, out));
+        let replied = |event: &Event| matches!(event, Event::Reply(..));
+        assert!(!net.events(0).iter().any(replied));
+        let host = &net.nodes[0].core;
+        assert!(host.tokens().is_empty() && host.applicants(&first).is_empty());
+        assert_eq!(*host.invite(&first).unwrap(), code);
+        net.tick(5);
+        let refused = |event: &Event| matches!(event, Event::Refused(_));
+        assert!(net.nodes[1].core.joining() && !net.events(1).iter().any(refused));
+        net.act(0, |core, now, _| core.wake(&first, now));
+        let host = &net.nodes[0].core;
+        assert_eq!(host.tokens().len(), 1);
+        assert_eq!(*host.invite(&first).unwrap(), code);
+    }
+
+    #[test]
+    fn a_resting_player_catches_up_with_changes_and_removals_once_it_wakes() {
+        let mut net = Net::network(3);
+        let first = net.id(0);
+        for node in [1, 2] {
+            net.act(node, |core, now, out| core.rest(&first, now, out));
+        }
+        net.act(0, |core, now, out| core.lock(&first, true, now, out));
+        let removed = net.key(2);
+        net.act(0, |core, now, out| core.remove(&first, &removed, now, out));
+        net.tick(5);
+        assert!(!net.nodes[1].core.resting()[0].locked());
+        for node in [1, 2] {
+            net.events(node);
+            net.act(node, |core, now, _| core.wake(&first, now));
+        }
+        net.tick(SEARCH_EVERY.as_secs() + 2);
+        assert!(net.list(1, &first).unwrap().locked());
+        assert_eq!(net.listed(1, &first), [name(0), name(1)]);
+        assert!(net.events(2).contains(&Event::Removed(first)));
+        assert!(net.list(2, &first).is_none());
+    }
+
+    #[test]
+    fn a_resting_player_learns_on_waking_that_its_network_was_deleted() {
+        let mut net = Net::network(2);
+        let first = net.id(0);
+        net.act(1, |core, now, out| core.rest(&first, now, out));
+        assert!(net.delete(0, &first).unwrap().marked());
+        net.tick(5);
+        assert_eq!(net.nodes[1].core.resting().len(), 1);
+        net.events(1);
+        net.act(1, |core, now, _| core.wake(&first, now));
+        net.tick(SEARCH_EVERY.as_secs() + 2);
+        assert!(net.events(1).contains(&Event::Removed(first)));
+        let core = &net.nodes[1].core;
+        assert!(net.list(1, &first).is_none() && core.resting().is_empty());
+    }
+
+    #[test]
+    fn resting_a_locked_network_lets_its_player_play_with_the_others_again() {
+        let mut net = Net::new(&[true; 4]);
+        for (guest, host) in [(1, 0), (2, 0), (1, 3)] {
+            net.join(guest, host);
+            net.tick(5);
+        }
+        net.tick(5);
+        let first = net.id(0);
+        net.act(0, |core, now, out| core.lock(&first, true, now, out));
+        net.tick(2);
+        assert_eq!(net.shown(3, 1), Link::Apart);
+        net.act(1, |core, now, out| core.rest(&first, now, out));
+        net.tick(2);
+        assert_eq!(
+            (net.shown(1, 3), net.shown(3, 1)),
+            (Link::Direct, Link::Direct)
+        );
+        assert_eq!(net.reached(1), [3]);
+        net.act(1, |core, now, _| core.wake(&first, now));
+        net.tick(SEARCH_EVERY.as_secs() + 2);
+        assert_eq!(
+            (net.shown(1, 3), net.shown(3, 1)),
+            (Link::Apart, Link::Apart)
+        );
+        assert_eq!(net.reached(1), [0, 2]);
+    }
+
+    #[test]
+    fn entering_the_code_of_a_resting_network_wakes_it_without_a_second_copy() {
+        let mut net = Net::network(2);
+        let first = net.id(0);
+        net.act(1, |core, now, out| core.rest(&first, now, out));
+        assert_eq!(net.nodes[1].core.resting().len(), 1);
+        net.join(1, 0);
+        net.tick(7);
+        let core = &net.nodes[1].core;
+        assert!(!core.joining() && core.resting().is_empty());
+        let held = core
+            .rosters()
+            .iter()
+            .filter(|roster| roster.network() == first);
+        assert_eq!(held.count(), 1);
+        assert_eq!(
+            (net.link(0, 1), net.link(1, 0)),
+            (Link::Direct, Link::Direct)
+        );
+    }
+
+    #[test]
+    fn a_resting_network_can_still_be_left_or_deleted() {
+        let mut net = Net::network(3);
+        let first = net.id(0);
+        net.act(1, |core, now, out| core.rest(&first, now, out));
+        assert_eq!(net.nodes[1].core.resting().len(), 1);
+        net.part(1, 0);
+        assert!(net.nodes[1].core.resting().is_empty());
+        net.tick(KNOCK_IDLE.as_secs() + 5);
+        assert_eq!(net.listed(0, &first), [name(0), name(2)]);
+        net.act(0, |core, now, out| core.rest(&first, now, out));
+        assert_eq!(net.nodes[0].core.resting().len(), 1);
+        assert!(net.delete(0, &first).unwrap().marked());
+        let host = &net.nodes[0].core;
+        assert!(host.resting().is_empty() && host.invite(&first).is_none());
+        net.tick(KNOCK_IDLE.as_secs() + 5);
+        assert!(net.events(2).contains(&Event::Removed(first)));
+        assert!(net.list(2, &first).is_none());
+    }
+
+    #[test]
+    fn a_resting_network_counts_toward_the_limit_and_keeps_its_code_own() {
+        let mut net = Net::network(2);
+        let (first, code) = (net.id(0), net.code(0));
+        for node in [0, 1] {
+            net.act(node, |core, now, out| core.rest(&first, now, out));
+        }
+        let (host, guest) = (&net.nodes[0].core, &net.nodes[1].core);
+        assert_eq!((host.held(), host.rosters().len()), (1, 0));
+        assert_eq!((guest.held(), guest.rosters().len()), (2, 1));
+        assert!(host.owns(&code) && !guest.owns(&code));
+        net.restart(1);
+        let guest = &net.nodes[1].core;
+        assert_eq!((guest.held(), guest.resting()[0].network()), (2, first));
+    }
+
+    #[test]
+    fn a_joiner_seated_before_its_network_rests_waits_instead_of_hearing_declined() {
+        let mut net = Net::new(&[true, true]);
+        let first = net.id(0);
+        net.join(1, 0);
+        let seated = |net: &Net| {
+            let mut guests = net.nodes[0].core.guests.iter().flatten();
+            guests.any(|guest| !guest.notice)
+        };
+        for _ in 0..20 {
+            if seated(&net) {
+                break;
+            }
+            net.tick(1);
+        }
+        assert!(seated(&net) && net.nodes[1].core.joining());
+        net.events(1);
+        net.act(0, |core, now, out| core.rest(&first, now, out));
+        net.tick(5);
+        assert!(!net.events(1).contains(&Event::Refused(Refusal::Declined)));
+        assert!(net.nodes[1].core.joining());
+    }
+
+    #[test]
+    fn a_host_rotating_players_through_its_lists_cannot_grow_the_address_memory() {
+        let now = Instant::now();
+        let (host, network) = (crate::key::tests::identity(), crate::key::tests::identity());
+        let member = crate::key::tests::identity();
+        let mut roster = Roster::found(&network, host.key(), "Host", 1).unwrap();
+        roster.admit(member.key(), "Member", 1, &network).unwrap();
+        let rosters = vec![roster];
+        let mut core = Core::new(
+            member,
+            Vec::new(),
+            &[],
+            "Member",
+            rosters,
+            &[],
+            Vec::new(),
+            [9; 32],
+            1,
+            now,
+        );
+        for round in 1..=100 {
+            let serial = round * 1000;
+            let mut list = Roster::found(&network, host.key(), "Host", serial).unwrap();
+            list.admit(core.key(), "Member", serial, &network).unwrap();
+            for _ in 0..20 {
+                let fake = fresh(&list);
+                list.admit(fake.key(), "Fake", serial, &network).unwrap();
+            }
+            core.learn(list.bytes(), now);
+        }
+        let held = core.rosters()[0].players();
+        let listed = |key: &Key| held.iter().any(|player| player.key == *key);
+        assert!(core.known.iter().all(|(player, _)| listed(player)));
+    }
+
+    #[test]
+    fn every_refusal_keeps_its_meaning_through_its_code() {
+        let all = [
+            Refusal::Full,
+            Refusal::Address,
+            Refusal::Declined,
+            Refusal::Locked,
+        ];
+        for kind in all {
+            assert_eq!(refusal(refusal_code(kind)), kind);
+        }
+    }
+
+    #[test]
+    fn one_source_holds_at_most_half_the_seats_and_never_pushes_out_others() {
+        let mut net = Net::new(&[true]);
+        let target = net.nodes[0].core.hosting[0].boot_public;
+        net.nodes[0].core.hosting[0].boot_guard =
+            Arc::new(RateLimiter::new(&target, HANDSHAKE_LIMIT));
+        let apart = SocketAddr::from(([198, 51, 100, 10], 4000));
+        let crowd = |port: u16| SocketAddr::from(([198, 51, 100, 9], port));
+        net.accept(0, vec![apart, crowd(4000)]);
+        for stranger in 0..=GUEST_LIMIT as u8 * 2 {
+            let from = if stranger == 0 {
+                apart
+            } else {
+                crowd(4000 + u16::from(stranger))
+            };
+            net.knock(stranger + 1, target, from);
+        }
+        let seated = |address: [u8; 4]| {
+            let seats = net.nodes[0].core.guests.iter().flatten();
+            seats
+                .filter(|guest| guest.from.ip() == IpAddr::from(address))
+                .count()
+        };
+        assert_eq!(seated([198, 51, 100, 9]), SOURCE_SEATS);
+        assert_eq!(seated([198, 51, 100, 10]), 1);
+    }
+
+    #[test]
+    fn a_seat_that_moves_to_a_crowded_address_takes_one_of_its_seats() {
+        let mut net = Net::new(&[true]);
+        let target = net.nodes[0].core.hosting[0].boot_public;
+        net.nodes[0].core.hosting[0].boot_guard =
+            Arc::new(RateLimiter::new(&target, HANDSHAKE_LIMIT));
+        let crowd = |port: u16| SocketAddr::from(([198, 51, 100, 9], port));
+        let apart = SocketAddr::from(([198, 51, 100, 10], 4000));
+        net.accept(0, vec![crowd(4000), apart]);
+        for stranger in 1..=SOURCE_SEATS as u8 {
+            net.knock(stranger, target, crowd(4000 + u16::from(stranger)));
+        }
+        net.knock(100, target, apart);
+        net.knock(100, target, crowd(5000));
+        let seated = |address: [u8; 4]| {
+            let seats = net.nodes[0].core.guests.iter().flatten();
+            seats
+                .filter(|guest| guest.from.ip() == IpAddr::from(address))
+                .count()
+        };
+        assert_eq!(seated([198, 51, 100, 9]), SOURCE_SEATS);
+        assert_eq!(seated([198, 51, 100, 10]), 0);
+    }
+
+    #[test]
+    fn a_join_handshake_is_answered_only_from_an_address_the_host_accepted() {
+        let mut net = Net::new(&[true]);
+        let target = net.nodes[0].core.hosting[0].boot_public;
+        let [stranger, accepted]: [SocketAddr; 2] =
+            ["198.51.100.9:4000", "198.51.100.10:4000"].map(|text| text.parse().unwrap());
+        for seed in 1..=GUEST_HANDSHAKES as u8 {
+            net.knock(seed, target, stranger);
+        }
+        assert!(net.nodes[0].out.sent.is_empty());
+        assert!(net.nodes[0].core.guests.iter().all(Option::is_none));
+        net.accept(0, vec![accepted]);
+        let behind = SocketAddr::new(accepted.ip(), 5000);
+        net.knock(1, target, behind);
+        let (to, sent) = net.nodes[0].out.sent.pop_front().unwrap();
+        let answer = matches!(
+            Tunn::parse_incoming_packet(&sent),
+            Ok(Packet::HandshakeResponse(_))
+        );
+        assert!(answer && to == behind);
+    }
+
+    #[test]
+    fn an_accepted_player_who_asks_again_with_a_new_letter_comes_in() {
+        let mut net = Net::new(&[false, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(3);
+        net.decide(0, 1, true);
+        net.nodes[1].public = "203.0.113.77:4000".parse().unwrap();
+        let (secret, now) = (net.code(0), net.now);
+        net.nodes[1].core.join(&secret, 8, now);
+        net.tick(4);
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        assert!(!net.nodes[1].core.joining());
+    }
+
+    #[test]
+    fn a_declined_newcomer_hears_it_without_a_datagram_from_the_host() {
+        let mut net = Net::new(&[false, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(3);
+        net.decide(0, 1, false);
+        net.tick(PUNCH_LIFE.as_secs());
+        assert!(net.events(1).contains(&Event::Refused(Refusal::Declined)));
+        assert!(net.nodes[0].reached.is_empty() && net.nodes[1].reached.is_empty());
+    }
+
+    #[test]
+    fn a_newcomer_who_asks_again_is_listed_once_until_its_letter_is_too_old() {
+        let mut net = Net::new(&[true, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(3);
+        let (secret, now) = (net.code(0), net.now);
+        net.nodes[1].core.join(&secret, 8, now);
+        net.tick(1);
+        assert_eq!(asking(&net, 0, &net.id(0)), [net.key(1)]);
+        net.nodes[1].core.cancel();
+        net.tick(JOIN_PATIENCE.as_secs() - 1);
+        assert_eq!(net.nodes[0].core.applicants(&net.id(0)).len(), 1);
+        net.tick(1);
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+    }
+
+    #[test]
+    fn a_request_lasts_the_patience_of_a_join_from_the_first_letter_whatever_its_clock_says() {
+        let mut net = Net::new(&[true, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        let mut behind = net.letter(1).unwrap();
+        behind.created -= 60 * 60 * 1000;
+        net.hand(behind);
+        assert_eq!(net.nodes[0].core.applicants(&net.id(0)).len(), 1);
+        net.tick(JOIN_PATIENCE.as_secs() - 1);
+        assert_eq!(net.nodes[0].core.applicants(&net.id(0)).len(), 1);
+        net.tick(1);
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+    }
+
+    #[test]
+    fn at_most_ten_requests_wait_and_the_oldest_unanswered_goes_first() {
+        let mut net = Net::new(&[true]);
+        let first = net.ask(1);
+        let accepted = net.ask(2);
+        let (network, now) = (net.id(0), net.now);
+        net.nodes[0].core.decide(&network, &accepted, true, now);
+        let mut asked = vec![first];
+        for seed in 3..=REQUESTS as u8 + 2 {
+            asked.push(net.ask(seed));
+        }
+        assert_eq!(asking(&net, 0, &net.id(0)), asked[1..]);
+        let requests = net.nodes[0].core.hosting[0].requests.iter();
+        let held: Vec<(Key, bool)> = requests
+            .map(|request| (request.applicant.identity, request.accepted))
+            .collect();
+        assert_eq!(held.len(), REQUESTS + 1);
+        assert!(held.contains(&(accepted, true)));
+        let full = Event::Reply([1; 32], Verdict::Refused(Refusal::Full));
+        assert!(net.nodes[0].core.events().contains(&full));
+    }
+
+    #[test]
+    fn a_waiting_newcomer_hears_that_the_host_holds_its_request() {
+        let mut net = Net::new(&[true]);
+        let waiting = net.ask(1);
+        let (network, now) = (net.id(0), net.now);
+        let heard = |verdict: Verdict| [Event::Reply([1; 32], verdict)];
+        assert_eq!(net.nodes[0].core.events(), heard(Verdict::Seen));
+        net.nodes[0].core.decide(&network, &waiting, true, now);
+        assert_eq!(net.nodes[0].core.events(), heard(Verdict::Accepted));
+    }
+
+    #[test]
+    fn an_older_letter_of_the_same_newcomer_changes_nothing() {
+        let mut net = Net::new(&[true, false]);
+        net.nodes[0].approving = false;
+        let (secret, now) = (net.code(0), net.now);
+        net.nodes[1].core.join(&secret, 1, now);
+        let older = net.letter(1).unwrap();
+        net.tick(5);
+        let now = net.now;
+        net.nodes[1].core.join(&secret, 2, now);
+        net.tick(1);
+        net.hand(older);
+        assert!(net.nodes[0].core.events().is_empty());
+        net.decide(0, 1, true);
+        net.tick(5);
+        assert!(net.holds(1, 0));
+    }
+
+    #[test]
+    fn a_new_code_turns_waiting_newcomers_away_and_ends_the_old_one() {
+        let mut net = Net::new(&[true, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(3);
+        let home: SocketAddr = "192.168.1.5:4000".parse().unwrap();
+        let before = net.code(0);
+        net.accept(0, vec![home]);
+        net.events(0);
+        net.act(0, |core, _, _| core.renew(&core.first()));
+        assert_ne!(net.code(0), before);
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+        assert!(net.nodes[0].core.punches.is_empty());
+        net.tick(2);
+        assert!(!net.nodes[1].core.joining());
+        assert!(net.events(1).contains(&Event::Refused(Refusal::Declined)));
+        let now = net.now;
+        net.nodes[1].core.join(&before, 8, now);
+        let old = net.letter(1).unwrap();
+        net.hand(old);
+        assert!(net.nodes[0].core.events().is_empty());
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+        net.nodes[0].approving = true;
+        net.join(1, 0);
+        net.tick(5);
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+    }
+
+    #[test]
+    fn a_removal_keeps_the_code_and_the_waiting_newcomers() {
+        let mut net = Net::new(&[true; 3]);
+        net.join(1, 0);
+        net.tick(5);
+        net.nodes[0].approving = false;
+        net.join(2, 0);
+        net.tick(3);
+        let (network, code, removed) = (net.id(0), net.code(0), net.key(1));
+        net.act(0, |core, now, out| {
+            core.remove(&network, &removed, now, out)
+        });
+        net.tick(2);
+        assert_eq!(net.code(0), code);
+        assert_eq!(asking(&net, 0, &network), [net.key(2)]);
+        assert!(net.nodes[2].core.joining());
+        assert!(!net.events(2).contains(&Event::Refused(Refusal::Declined)));
+        assert_eq!(net.names(0, 0), [name(0)]);
+    }
+
+    #[test]
+    fn a_new_code_turns_away_an_accepted_newcomer_before_it_is_in() {
+        let mut net = Net::new(&[true, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(1);
+        net.decide(0, 1, true);
+        net.tick(2);
+        let joining = net.nodes[1].core.joining.as_ref().unwrap();
+        let (guest, tunnel) = (joining.guest, joining.from);
+        assert_eq!(tunnel, Some(net.nodes[0].public));
+        net.renew(0);
+        let lost = Event::Reply(guest, Verdict::Refused(Refusal::Declined));
+        let renewed = Event::Chain(net.id(0));
+        assert_eq!(net.nodes[0].core.events(), [lost, renewed]);
+        net.tick(2);
+        assert!(net.events(1).contains(&Event::Refused(Refusal::Declined)));
+        assert!(!net.nodes[1].core.joining());
+        assert_eq!(net.names(0, 0), [name(0)]);
+    }
+
+    #[test]
+    fn a_late_admission_that_got_lost_is_sent_again() {
+        let mut net = Net::new(&[true, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(JOIN_PATIENCE.as_secs() / 2);
+        net.decide(0, 1, true);
+        net.tick(2);
+        net.round(|sender, receiver, datagram| {
+            let parsed = Tunn::parse_incoming_packet(datagram);
+            (sender, receiver) == (0, 1) && matches!(parsed, Ok(Packet::PacketData(_)))
+        });
+        assert!(net.nodes[1].core.joining());
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        net.tick(2);
+        assert!(!net.nodes[1].core.joining());
+        assert!(net.events(1).contains(&Event::Roster(net.id(0))));
+    }
+
+    #[test]
+    fn a_guest_is_answered_at_most_twice_a_second() {
+        let mut net = Net::new(&[true, false]);
+        net.join(1, 0);
+        net.tick(3);
+        let from = net.nodes[1].public;
+        let answers = |net: &mut Net, later: Duration, asked: usize| {
+            net.now += later;
+            let now = net.now;
+            let joining = net.nodes[1].core.joining.as_mut().unwrap();
+            let mut requests = Vec::new();
+            for _ in 0..asked {
+                let mut buffer = [0; BUFFER];
+                let sealed = seal(&mut joining.tunnel, &joining.request, &mut buffer);
+                requests.push(sealed.unwrap().to_vec());
+            }
+            let node = &mut net.nodes[0];
+            node.out.sent.clear();
+            for request in requests {
+                node.core.datagram(from, &request, now, &mut node.out);
+            }
+            node.out.sent.len()
+        };
+        assert_eq!(answers(&mut net, BEAT, 5), 2);
+        assert_eq!(
+            answers(&mut net, GUEST_PAUSE - Duration::from_millis(1), 1),
+            0
+        );
+        assert_eq!(answers(&mut net, Duration::from_millis(1), 1), 2);
+    }
+
+    #[test]
+    fn a_newcomer_joins_through_a_cookie_while_forged_openings_flood_the_host() {
+        let mut net = Net::new(&[true, false]);
+        let target = net.nodes[0].core.hosting[0].boot_public;
+        net.join(1, 0);
+        for second in 0..10u8 {
+            net.now += Duration::from_secs(1);
+            let (network, now) = (net.id(0), net.now);
+            for applicant in net.nodes[0].core.applicants(&network) {
+                net.nodes[0]
+                    .core
+                    .decide(&network, &applicant.identity, true, now);
+            }
+            net.post();
+            for node in &mut net.nodes {
+                node.core.tick(now, &mut node.out);
+            }
+            for stranger in 0..GUEST_HANDSHAKES as u8 {
+                let from = SocketAddr::new(net.nodes[1].public.ip(), 5000 + u16::from(stranger));
+                net.knock(second * 16 + stranger + 1, target, from);
+            }
+            net.pump();
+            net.answer();
+        }
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        assert!(!net.nodes[1].core.joining());
+    }
+
+    #[test]
+    fn a_source_that_proved_its_address_gets_only_its_share_of_openings_each_second() {
+        let mut net = Net::new(&[true]);
+        let target = net.nodes[0].core.hosting[0].boot_public;
+        let stranger = |seed: u8| {
+            let secret = StaticSecret::from([seed; 32]);
+            Tunn::new(secret, target, None, None, 1, None)
+        };
+        let opening = |tunnel: &mut Tunn| {
+            let mut buffer = [0; BUFFER];
+            match tunnel.format_handshake_initiation(&mut buffer, true) {
+                TunnResult::WriteToNetwork(opening) => opening.to_vec(),
+                _ => Vec::new(),
+            }
+        };
+        let answers = |node: &Node, to: SocketAddr| {
+            let answer = |sent: &[u8]| {
+                matches!(
+                    Tunn::parse_incoming_packet(sent),
+                    Ok(Packet::HandshakeResponse(_))
+                )
+            };
+            let sent = node.out.sent.iter();
+            sent.filter(|(target, sent)| *target == to && answer(sent))
+                .count()
+        };
+        let crowd: SocketAddr = "[2001:db8:1:2::9]:4000".parse().unwrap();
+        let neighbor: SocketAddr = "[2001:db8:1:2:ffff::1]:5000".parse().unwrap();
+        let other: SocketAddr = "[2001:db8:1:3::9]:4000".parse().unwrap();
+        let share = SOURCE_LIMIT as usize;
+        let now = net.now;
+        let node = &mut net.nodes[0];
+        node.core
+            .accept(node.core.first(), vec![crowd, neighbor, other], now);
+        for seed in 1..=GUEST_HANDSHAKES as u8 {
+            let from = SocketAddr::new(other.ip(), 5000 + u16::from(seed));
+            node.core
+                .datagram(from, &opening(&mut stranger(seed)), now, &mut node.out);
+        }
+        let mut proven = |seed: u8, from: SocketAddr| {
+            let mut tunnel = stranger(seed);
+            node.core
+                .datagram(from, &opening(&mut tunnel), now, &mut node.out);
+            let (_, cookie) = node.out.sent.pop_back().unwrap();
+            tunnel.decapsulate(None, &cookie, &mut [0; BUFFER]);
+            tunnel
+        };
+        let mut first = proven(100, crowd);
+        let (mut second, mut third) = (proven(101, neighbor), proven(102, other));
+        assert_eq!(answers(node, crowd), 0);
+        for _ in 0..=share {
+            node.core
+                .datagram(crowd, &opening(&mut first), now, &mut node.out);
+        }
+        node.core
+            .datagram(neighbor, &opening(&mut second), now, &mut node.out);
+        node.core
+            .datagram(other, &opening(&mut third), now, &mut node.out);
+        assert_eq!(answers(node, crowd), share);
+        assert_eq!(answers(node, neighbor), 0);
+        assert_eq!(answers(node, other), 1);
+        let later = now + BEAT;
+        node.core.tick(later, &mut node.out);
+        node.core
+            .datagram(crowd, &opening(&mut first), later, &mut node.out);
+        assert_eq!(answers(node, crowd), share + 1);
+    }
+
+    #[test]
+    fn guests_and_players_behind_one_address_have_separate_shares() {
+        let mut net = Net::network(2);
+        let (host, player, now) = (net.address(0), net.nodes[1].public, net.now);
+        let (target, core) = (net.nodes[0].public, &mut net.nodes[0].core);
+        let boot = core.hosting[0].boot_public;
+        core.guard = Arc::new(RateLimiter::new(&core.public, 0));
+        core.hosting[0].boot_guard = Arc::new(RateLimiter::new(&boot, 0));
+        let neighbor = SocketAddr::new(player.ip(), 5000);
+        core.accept(core.first(), vec![neighbor], now);
+        let answers = |node: &Node, to: SocketAddr| {
+            let answer = |sent: &&(SocketAddr, Vec<u8>)| {
+                let parsed = Tunn::parse_incoming_packet(&sent.1);
+                sent.0 == to && matches!(parsed, Ok(Packet::HandshakeResponse(_)))
+            };
+            node.out.sent.iter().filter(answer).count()
+        };
+        let mut guest = Tunn::new(StaticSecret::from([7; 32]), boot, None, None, 1, None);
+        let mut ask = |node: &mut Node| {
+            let mut buffer = [0; BUFFER];
+            let opening = guest.format_handshake_initiation(&mut buffer, true);
+            if let TunnResult::WriteToNetwork(opening) = opening {
+                node.core.datagram(neighbor, opening, now, &mut node.out);
+            }
+            let cookie = node.out.sent.back().map(|sent| sent.1.clone());
+            guest.decapsulate(None, &cookie.unwrap_or_default(), &mut [0; BUFFER]);
+        };
+        for _ in 0..SOURCE_LIMIT + 2 {
+            ask(&mut net.nodes[0]);
+        }
+        assert_eq!(answers(&net.nodes[0], neighbor), SOURCE_LIMIT as usize);
+        let slot = net.nodes[1].core.slot(host).unwrap();
+        let knock = |net: &mut Net| {
+            let node = &mut net.nodes[1];
+            node.core.knock(slot, now, &mut node.out);
+            let (_, knock) = node.out.sent.pop_front().unwrap();
+            node.out.sent.clear();
+            let node = &mut net.nodes[0];
+            node.core.datagram(player, &knock, now, &mut node.out);
+        };
+        knock(&mut net);
+        let (_, cookie) = net.nodes[0].out.sent.pop_back().unwrap();
+        let node = &mut net.nodes[1];
+        node.core.datagram(target, &cookie, now, &mut node.out);
+        for _ in 0..=SOURCE_LIMIT {
+            knock(&mut net);
+        }
+        assert_eq!(answers(&net.nodes[0], player), SOURCE_LIMIT as usize);
+    }
+
+    #[test]
+    fn forged_openings_below_the_cookie_threshold_do_not_spend_a_players_share() {
+        let mut net = Net::network(2);
+        let (host, player, now) = (net.address(0), net.nodes[1].public, net.now);
+        let target = net.nodes[0].core.public;
+        for seed in 1..=SOURCE_LIMIT as u8 + 5 {
+            net.knock(seed, target, player);
+        }
+        let node = &mut net.nodes[1];
+        let slot = node.core.slot(host).unwrap();
+        node.core.knock(slot, now, &mut node.out);
+        let (_, knock) = node.out.sent.pop_front().unwrap();
+        let node = &mut net.nodes[0];
+        node.out.sent.clear();
+        node.core.datagram(player, &knock, now, &mut node.out);
+        let answer = |sent: &(SocketAddr, Vec<u8>)| {
+            let answer = Tunn::parse_incoming_packet(&sent.1);
+            sent.0 == player && matches!(answer, Ok(Packet::HandshakeResponse(_)))
+        };
+        assert_eq!(node.out.sent.iter().filter(|sent| answer(sent)).count(), 1);
+    }
+
+    #[test]
+    fn a_player_comes_back_through_a_code_without_being_asked() {
+        let mut net = Net::network(2);
+        net.nodes[0].approving = false;
+        net.events(0);
+        net.events(1);
+        net.join(1, 0);
+        net.tick(5);
+        assert!(!net.nodes[1].core.joining());
+        assert!(net.events(1).contains(&Event::Roster(net.id(0))));
+        assert!(net.holds(1, 0));
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+        assert!(!net.events(0).contains(&Event::Roster(net.id(0))));
+    }
+
+    #[test]
+    fn an_admission_counts_only_with_the_list_it_names() {
+        let mut net = Net::new(&[true, false, true]);
+        net.nodes[0].approving = false;
+        let round = |net: &mut Net, lost: usize| {
+            let mut seen = 0;
+            net.round(|sender, receiver, datagram| {
+                let parsed = Tunn::parse_incoming_packet(datagram);
+                let shown =
+                    (sender, receiver) == (0, 1) && matches!(parsed, Ok(Packet::PacketData(_)));
+                seen += usize::from(shown);
+                shown && seen == lost
+            });
+        };
+        net.join(1, 0);
+        net.join(2, 0);
+        net.tick(1);
+        for guest in [1, 2] {
+            net.decide(0, guest, true);
+        }
+        net.tick(2);
+        round(&mut net, 2);
+        let joining = net.nodes[1].core.joining.as_ref().unwrap();
+        let held = Roster::parse(&joining.list).unwrap();
+        assert_eq!((held.players().len(), net.names(0, 0).len()), (2, 3));
+        round(&mut net, 1);
+        assert!(net.nodes[1].core.joining());
+        round(&mut net, 0);
+        assert_eq!(net.names(1, 0), [name(0), name(1), name(2)]);
+    }
+
+    #[test]
+    fn a_joiner_takes_only_a_list_that_names_it_and_its_inviter() {
+        let mut net = Net::new(&[true, false, true]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(1);
+        net.decide(0, 1, true);
+        net.tick(2);
+        let foreign = {
+            let (host, guest) = (&net.nodes[2].core, net.nodes[1].core.key());
+            let mut roster = host.rosters[0].clone();
+            roster
+                .admit(guest, "Guest", 9, &host.hosting[0].network)
+                .unwrap();
+            roster
+        };
+        let own = net.nodes[0].core.rosters[0].clone();
+        for roster in [own, foreign] {
+            let node = &mut net.nodes[0];
+            let seat = node.core.guests.iter().position(Option::is_some);
+            let (seat, digest) = (seat.unwrap(), roster.digest());
+            let list = Message::List(roster.bytes());
+            node.core.show(seat, &list, &mut node.out);
+            let (token, signature) = node.core.vouch(seat, &digest).unwrap();
+            let welcome = Message::Admit(node.core.key(), token, signature, digest);
+            node.core.show(seat, &welcome, &mut node.out);
+            net.pump();
+            assert!(net.nodes[1].core.joining());
+            assert!(!net.holds(1, 0) && !net.holds(1, 2));
+        }
+    }
+
+    #[test]
+    fn a_join_that_names_a_player_without_its_signature_gets_no_answer() {
+        let mut net = Net::network(2);
+        net.nodes
+            .extend(Net::new(&[true, true, true]).nodes.split_off(2));
+        let player = net.nodes[1].core.key();
+        net.join(2, 0);
+        let mut letter = net.letter(2).unwrap();
+        letter.key = player;
+        net.hand(letter);
+        assert!(net.nodes[0].core.events().is_empty());
+        net.nodes[0].approving = false;
+        net.tick(1);
+        net.decide(0, 2, true);
+        let joining = net.nodes[2].core.joining.as_mut().unwrap();
+        let request = joining.request.clone();
+        let Some(Message::Join(proof, _, name)) = message::parse(&request) else {
+            panic!("no join request");
+        };
+        let forged = Message::Join(proof, player, name);
+        joining.request = message::build(&forged, Ipv4Addr::UNSPECIFIED, Ipv4Addr::UNSPECIFIED);
+        let mut answers = 0;
+        for _ in 0..6 {
+            net.round(|sender, receiver, datagram| {
+                let parsed = Tunn::parse_incoming_packet(datagram);
+                let shown =
+                    (sender, receiver) == (0, 2) && matches!(parsed, Ok(Packet::PacketData(_)));
+                answers += usize::from(shown);
+                false
+            });
+        }
+        assert_eq!(answers, 0);
+        assert!(net.nodes[2].core.joining());
+        assert!(net.nodes[2].core.joining.as_ref().unwrap().from.is_some());
+    }
+
+    #[test]
+    fn a_join_under_a_name_the_launcher_would_not_write_gets_no_answer() {
+        for odd in ["", "A b", "seventeen-letters"] {
+            let mut net = Net::new(&[true, false]);
+            net.nodes[0].approving = false;
+            net.nodes[1].core.name = odd.to_owned();
+            net.join(1, 0);
+            net.tick(5);
+            assert!(
+                net.nodes[0].core.applicants(&net.id(0)).is_empty(),
+                "{odd:?}"
+            );
+            assert!(net.nodes[1].core.joining(), "{odd:?}");
+            assert!(net.events(1).is_empty(), "{odd:?}");
+        }
+    }
+
+    #[test]
+    fn a_host_that_starts_or_is_renamed_under_a_new_name_lists_it() {
+        let mut net = Net::network(2);
+        let listed =
+            |net: &Net, node: usize| net.roster(node, node).unwrap().players()[0].name.clone();
+        let secret = &net.nodes[0].secret;
+        let (identity, network) = (Identity::new(secret).unwrap(), hosted(secret));
+        let rosters = net.nodes[0].core.rosters().to_vec();
+        net.nodes[0].core = Core::new(
+            identity,
+            vec![network],
+            &[],
+            "Started",
+            rosters,
+            &[],
+            Vec::new(),
+            [9; 32],
+            1,
+            net.now,
+        );
+        net.tick(1);
+        assert_eq!(listed(&net, 0), "Started");
+        net.events(1);
+        net.act(1, |core, now, out| core.rename("Renamed", now, out));
+        assert_eq!(listed(&net, 1), "Renamed");
+        assert!(net.events(1).contains(&Event::Roster(net.id(1))));
+    }
+
+    #[test]
+    fn a_marked_stranger_is_shown_the_list_once_a_seat_and_only_for_a_packet_it_sealed() {
+        let mut net = Net::network(2);
+        net.cut = vec![(0, 1), (1, 0)];
+        let removed = net.nodes[1].core.key();
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &removed, now, out)
+        });
+        net.cut.clear();
+        let (mut shown, mut probed) = (0, false);
+        let round = |net: &mut Net, shown: &mut usize| {
+            net.round(|sender, receiver, datagram| {
+                let list = (sender, receiver) == (0, 1) && datagram.len() > 150;
+                *shown += usize::from(list);
+                list
+            });
+        };
+        for _ in 0..PATH_SILENCE.as_secs() + 6 {
+            round(&mut net, &mut shown);
+            let noticed = |seat: &Option<Guest>| seat.as_ref().is_some_and(|guest| guest.notice);
+            let seat = net.nodes[0].core.guests.iter().position(noticed);
+            if let Some(seat) = seat.filter(|_| !probed) {
+                probed = true;
+                assert_eq!(shown, 0);
+                let mut junk = [0; 32];
+                junk[0] = 4;
+                let index = (GUESTS + seat as u32) ^ net.nodes[0].core.mask;
+                junk[4..8].copy_from_slice(&(index << 8).to_le_bytes());
+                let (from, now) = (net.nodes[1].public, net.now);
+                let node = &mut net.nodes[0];
+                node.core.datagram(from, &junk, now, &mut node.out);
+                assert!(node.out.sent.is_empty());
+            }
+        }
+        assert!(probed);
+        assert_eq!(shown, 1);
+        net.nodes[1].public = "203.0.113.77:4000".parse().unwrap();
+        for _ in 0..KNOCK_IDLE.as_secs() + 2 {
+            round(&mut net, &mut shown);
+        }
+        let to = net.nodes[1].public;
+        let moved = |seat: &Option<Guest>| seat.as_ref().is_some_and(|guest| guest.from == to);
+        assert!(!net.nodes[0].core.guests.iter().any(moved));
+        assert_eq!(shown, 1);
+        for _ in 0..GUEST_LIFE.as_secs() + KNOCK_IDLE.as_secs() {
+            round(&mut net, &mut shown);
+        }
+        assert_eq!(shown, 2);
+        assert_eq!(net.names(1, 0).len(), 2);
+    }
+
+    #[test]
+    fn an_admission_reaches_every_player_at_once() {
+        let mut net = Net::new(&[true; 3]);
+        net.join(1, 0);
+        net.tick(5);
+        net.nodes[0].approving = false;
+        net.join(2, 0);
+        net.tick(2);
+        net.decide(0, 2, true);
+        net.tick(2);
+        net.events(0);
+        net.events(2);
+        net.tick(1);
+        assert_eq!(net.names(1, 0), [name(0), name(1), name(2)]);
+        let (host, inviter, guest) = (net.key(0), net.nodes[0].public, net.key(2));
+        let events = net.events(2);
+        let place = |event: Event| events.iter().position(|other| *other == event);
+        let joined = place(Event::Roster(net.id(0)));
+        assert!(joined.is_some() && joined < place(Event::Path(host, inviter)));
+        let admitted = Event::Path(guest, net.nodes[2].public);
+        assert!(net.events(0).contains(&admitted));
+    }
+
+    #[test]
+    fn a_notice_seat_moves_only_until_its_notice_was_shown() {
+        let mut net = Net::new(&[true]);
+        let (now, core) = (net.now, &mut net.nodes[0].core);
+        let first: SocketAddr = "198.51.100.7:4000".parse().unwrap();
+        let second: SocketAddr = "198.51.100.8:4000".parse().unwrap();
+        core.seat([7; 32], first, b"one", None, now).unwrap();
+        let moved = core.seat([7; 32], second, b"two", None, now).unwrap();
+        assert_eq!(core.guests[moved].as_ref().unwrap().from, second);
+        core.guests[moved].as_mut().unwrap().served = Some(now);
+        assert_eq!(core.seat([7; 32], first, b"three", None, now), None);
+        assert_eq!(core.seat([7; 32], second, b"four", None, now), Some(moved));
+        let guest = core.seat([8; 32], first, b"five", Some(0), now).unwrap();
+        core.guests[guest].as_mut().unwrap().served = Some(now);
+        let away = core.seat([8; 32], second, b"six", Some(0), now).unwrap();
+        assert_eq!(core.guests[away].as_ref().unwrap().from, second);
+    }
+
+    #[test]
+    fn a_host_who_lets_a_removed_player_back_during_its_join_has_it_back() {
+        let mut net = Net::network(3);
+        net.cut = vec![(0, 2), (2, 0), (1, 2), (2, 1)];
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        let (network, removed) = (net.id(0), net.nodes[2].core.key());
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &removed, now, out)
+        });
+        net.join(2, 0);
+        net.cut = vec![(0, 2), (2, 0)];
+        net.events(2);
+        net.tick(DIGEST_BEATS + 2);
+        assert!(net.events(2).contains(&Event::Removed(network)));
+        assert!(!net.holds(2, 0));
+        net.cut.clear();
+        net.events(2);
+        net.tick(5);
+        assert!(net.events(2).contains(&Event::Roster(network)));
+        assert!(net.holds(2, 0));
+        assert_eq!(net.names(0, 0).len(), 3);
+    }
+
+    #[test]
+    fn a_network_left_during_a_join_through_the_host_code_stays_left() {
+        let mut net = Net::network(2);
+        net.cut = vec![(0, 1), (1, 0)];
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        net.join(1, 0);
+        net.part(1, 0);
+        net.cut.clear();
+        net.events(1);
+        net.tick(5);
+        assert!(!net.nodes[1].core.joining());
+        assert!(!net.events(1).contains(&Event::Roster(net.id(0))));
+        assert!(!net.holds(1, 0));
+        net.tick(KNOCK_IDLE.as_secs() + 5);
+        assert_eq!(net.names(0, 0), [name(0)]);
+    }
+
+    #[test]
+    fn a_marked_host_of_a_farewell_gets_the_list_and_the_leave() {
+        let mut net = Net::new(&[true, true]);
+        net.join(0, 1);
+        net.tick(5);
+        net.join(1, 0);
+        net.tick(5);
+        net.cut = vec![(0, 1), (1, 0)];
+        let second = net.key(1);
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &second, now, out)
+        });
+        net.part(0, 1);
+        assert!(net.holds(1, 0));
+        assert_eq!(net.names(1, 1), [name(0), name(1)]);
+        net.cut.clear();
+        net.events(1);
+        net.tick(KNOCK_IDLE.as_secs() + 5);
+        assert!(net.events(1).contains(&Event::Removed(net.id(0))));
+        assert!(!net.holds(1, 0));
+        assert_eq!(net.names(1, 1), [name(1)]);
+    }
+
+    #[test]
+    fn a_differing_digest_is_answered_with_the_list_at_a_growing_pause() {
+        let mut net = Net::network(2);
+        let own = net.nodes[0].core.rosters[0].digest();
+        let lists = |net: &mut Net, later: u64, digest: [u8; 32]| {
+            net.now += Duration::from_secs(later);
+            let (host, network) = (net.address(0), net.id(0));
+            let node = &mut net.nodes[1];
+            let slot = node.core.slot(host).unwrap();
+            node.core
+                .tell(slot, &Message::Digest(network, digest), &mut node.out);
+            let mut lists = 0;
+            net.deliver(|sender, receiver, datagram| {
+                lists += usize::from((sender, receiver) == (0, 1) && datagram.len() > 150);
+                false
+            });
+            lists
+        };
+        assert_eq!(lists(&mut net, 0, [1; 32]), 1);
+        assert_eq!(lists(&mut net, 0, [1; 32]), 0);
+        assert_eq!(lists(&mut net, 3, [1; 32]), 0);
+        assert_eq!(lists(&mut net, 1, [1; 32]), 1);
+        assert_eq!(lists(&mut net, 1, [2; 32]), 0);
+        assert_eq!(lists(&mut net, 1, [2; 32]), 1);
+        assert_eq!(lists(&mut net, 2, own), 0);
+        assert_eq!(lists(&mut net, 0, [2; 32]), 1);
+    }
+
+    #[test]
+    fn a_change_gets_at_least_the_start_serial_of_the_session() {
+        let mut net = Net::network(2);
+        let serial = |net: &Net| {
+            let bytes = net.nodes[0].core.rosters[0].bytes();
+            u64::from_be_bytes(std::array::from_fn(|index| bytes[index]))
+        };
+        assert!(serial(&net) < 100);
+        let secret = &net.nodes[0].secret;
+        let (identity, network) = (Identity::new(secret).unwrap(), hosted(secret));
+        let rosters = net.nodes[0].core.rosters().to_vec();
+        net.nodes[0].core = Core::new(
+            identity,
+            vec![network],
+            &[],
+            &name(0),
+            rosters,
+            &[],
+            Vec::new(),
+            [9; 32],
+            5000,
+            net.now,
+        );
+        let player = net.nodes[1].core.key();
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &player, now, out)
+        });
+        assert_eq!(serial(&net), 5000);
+    }
+
+    #[test]
+    fn an_applicant_accepted_after_the_network_filled_up_reads_that_it_is_full() {
+        let mut net = Net::new(&[true, false]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(3);
+        fill(&mut net.nodes[0].core, "Guest");
+        net.decide(0, 1, true);
+        net.events(1);
+        net.tick(3);
+        assert_eq!(net.events(1), [Event::Refused(Refusal::Full)]);
+    }
+
+    #[test]
+    fn a_join_under_the_own_key_or_a_key_without_a_tunnel_key_gets_no_answer() {
+        let mut net = Net::new(&[true, false]);
+        net.nodes[0].approving = false;
+        net.join(0, 0);
+        net.tick(5);
+        assert!(net.nodes[0].core.joining());
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+        net.nodes[0].core.cancel();
+        net.join(1, 0);
+        let mut neutral = [0; 32];
+        neutral[0] = 1;
+        let mut proof = [0; 64];
+        proof[0] = 1;
+        let mut letter = net.letter(1).unwrap();
+        let joining = net.nodes[1].core.joining.as_ref().unwrap();
+        let said = transcript(&joining.guest, &joining.boot);
+        assert!(verify(&Bytes(neutral), &said, &Bytes(proof)));
+        (letter.key, letter.proof) = (Bytes(neutral), Bytes(proof));
+        net.hand(letter);
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+        assert!(net.nodes[0].core.events().is_empty());
+    }
+
+    #[test]
+    fn a_player_is_heard_with_a_few_lists_a_second() {
+        let mut net = Net::network(3);
+        let (older, guest) = (
+            net.nodes[0].core.rosters[0].bytes().to_vec(),
+            net.address(1),
+        );
+        let removed = net.nodes[2].core.key();
+        net.cut = vec![(0, 1)];
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &removed, now, out)
+        });
+        net.cut.clear();
+        let newer = net.nodes[0].core.rosters[0].bytes().to_vec();
+        assert_eq!(net.names(1, 0).len(), 3);
+        net.act(0, |core, _, out| {
+            let slot = core.slot(guest).unwrap();
+            for _ in 0..LIST_BUDGET {
+                core.tell(slot, &Message::List(&older), out);
+            }
+            core.tell(slot, &Message::List(&newer), out);
+        });
+        assert_eq!(net.names(1, 0).len(), 3);
+        net.now += BEAT;
+        net.act(0, |core, _, out| {
+            let slot = core.slot(guest).unwrap();
+            core.tell(slot, &Message::List(&newer), out);
+        });
+        assert_eq!(net.names(1, 0).len(), 2);
+    }
+
+    #[test]
+    fn a_declined_player_who_shares_another_network_with_the_host_reads_it_at_once() {
+        let mut net = Net::new(&[true; 3]);
+        for guest in [0, 1] {
+            net.join(guest, 2);
+            net.tick(5);
+        }
+        net.tick(10);
+        assert_eq!(net.link(1, 0), Link::Direct);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(3);
+        net.decide(0, 1, false);
+        net.events(1);
+        net.tick(2);
+        assert_eq!(net.events(1), [Event::Refused(Refusal::Declined)]);
+    }
+
+    #[test]
+    fn a_code_stays_the_same_in_every_network_and_always_adds_to_the_network_of_the_code() {
+        let mut net = Net::new(&[true, true, true]);
+        let code = net.code(1);
+        net.join(1, 0);
+        net.tick(5);
+        assert_eq!(net.code(1), code);
+        net.nodes[1].approving = false;
+        net.join(2, 1);
+        net.tick(3);
+        assert_eq!(asking(&net, 1, &net.id(1)), [net.key(2)]);
+        net.nodes[1].approving = true;
+        net.tick(5);
+        assert!(!net.nodes[2].core.joining());
+        assert_eq!(net.names(1, 1), [name(1), name(2)]);
+        assert_eq!(net.names(2, 1), [name(1), name(2)]);
+        assert_eq!(net.names(1, 0), [name(0), name(1)]);
+        assert!(!net.holds(2, 0));
+    }
+
+    #[test]
+    fn a_flood_of_openings_is_answered_with_cookies_instead_of_shutting_players_out() {
+        let mut net = Net::network(2);
+        let host = net.address(0);
+        let slot = net.nodes[1].core.slot(host).unwrap();
+        let (from, now) = (net.nodes[1].public, net.now);
+        let mut openings = Vec::new();
+        for _ in 0..HANDSHAKE_LIMIT + 20 {
+            let mut buffer = [0; BUFFER];
+            let peer = net.nodes[1].core.peers[slot].as_mut().unwrap();
+            let opening = peer.tunnel.format_handshake_initiation(&mut buffer, true);
+            if let TunnResult::WriteToNetwork(opening) = opening {
+                openings.push(opening.to_vec());
+            }
+        }
+        let node = &mut net.nodes[0];
+        for opening in &openings {
+            node.core.datagram(from, opening, now, &mut node.out);
+        }
+        let cookie = |sent: &[u8]| {
+            matches!(
+                Tunn::parse_incoming_packet(sent),
+                Ok(Packet::PacketCookieReply(_))
+            )
+        };
+        let sent = node.out.sent.iter();
+        assert!(
+            sent.filter(|(to, sent)| *to == from && cookie(sent))
+                .count()
+                > 0
+        );
+    }
+
+    #[test]
+    fn only_the_inviter_can_take_in_or_turn_away_a_joiner() {
+        let mut net = Net::new(&[true, true, true]);
+        net.join(1, 0);
+        let joining = net.nodes[1].core.joining.as_ref().unwrap();
+        let (host, forger) = (&net.nodes[0].core, &net.nodes[2].core);
+        for decision in [
+            vec![refusal_code(Refusal::Full)],
+            host.rosters[0].digest().to_vec(),
+            Vec::new(),
+        ] {
+            let said = ruling(&joining.guest, &joining.boot, &decision);
+            let (real, forged) = (host.identity.sign(&said), forger.identity.sign(&said));
+            assert!(joining.vouched(&host.key(), &host.hosting[0].token, &real, &decision));
+            assert!(!joining.vouched(&forger.key(), &forger.hosting[0].token, &forged, &decision));
+            assert!(!joining.vouched(&forger.key(), &host.hosting[0].token, &forged, &decision));
+            assert!(!joining.vouched(&host.key(), &host.hosting[0].token, &forged, &decision));
+        }
+    }
+
+    #[test]
+    fn whoever_holds_a_code_cannot_pass_for_its_host() {
+        for full in [false, true] {
+            let mut net = Net::new(&[true, true, true]);
+            net.nodes[0].approving = false;
+            let secret = net.code(0);
+            net.join(1, 0);
+            let letter = net.letter(1).unwrap();
+            let (joiner, forger, now) = (net.nodes[1].public, net.nodes[2].public, net.now);
+            let core = &mut net.nodes[2].core;
+            (core.hosting[0].invite, core.hosting[0].boot) = (secret, boot(&secret));
+            core.hosting[0].boot_public = PublicKey::from(&core.hosting[0].boot);
+            core.hosting[0].boot_guard = Arc::new(RateLimiter::new(
+                &core.hosting[0].boot_public,
+                GUEST_HANDSHAKES,
+            ));
+            core.hosting[0].requests.push(Request {
+                applicant: Applicant {
+                    identity: letter.key,
+                    name: letter.name,
+                },
+                guest: letter.guest,
+                addresses: vec![joiner],
+                created: letter.created,
+                until: now + JOIN_PATIENCE,
+                accepted: true,
+            });
+            if full {
+                fill(core, "Guest");
+            }
+            net.nodes[1].core.approach(letter.guest, &[forger]);
+            net.tick(3);
+            let joining = net.nodes[1].core.joining.as_ref();
+            assert!(joining.is_some_and(|joining| joining.candidates.is_empty()));
+            assert!(!net.holds(1, 2));
+            net.decide(0, 1, true);
+            net.tick(5);
+            assert!(net.holds(1, 0) && !net.holds(1, 2));
+        }
+    }
+
+    #[test]
+    fn a_silent_answer_keeps_the_hosts_addresses_and_a_forged_one_drops_its_sender() {
+        let mut net = Net::new(&[true, true]);
+        let [own, other]: [SocketAddr; 2] =
+            ["198.51.100.1:4000", "198.51.100.2:4000"].map(|text| text.parse().unwrap());
+        net.join(1, 0);
+        let guest = net.letter(1).unwrap().guest;
+        net.nodes[1].core.approach(guest, &[own, other]);
+        let joining = net.nodes[1].core.joining.as_mut().unwrap();
+        assert_eq!(joining.candidates, [own, other]);
+        joining.from = Some(own);
+        joining.doubt(false);
+        assert_eq!(joining.candidates, [own, other]);
+        assert_eq!(joining.from, None);
+        joining.from = Some(other);
+        joining.doubt(true);
+        assert_eq!(joining.candidates, [own]);
+        assert_eq!(joining.from, None);
+    }
+
+    #[test]
+    fn a_verdict_for_an_earlier_join_leaves_the_current_one_alone() {
+        let mut net = Net::new(&[true, true, true]);
+        net.join(2, 0);
+        let (earlier, host) = (net.letter(2).unwrap().guest, net.nodes[0].public);
+        net.join(2, 1);
+        let core = &mut net.nodes[2].core;
+        core.approach(earlier, &[host]);
+        core.refused(earlier, Refusal::Declined);
+        let joining = core.joining.as_ref();
+        assert!(joining.is_some_and(|joining| joining.candidates.is_empty()));
+        assert!(core.events().is_empty());
+    }
+
+    #[test]
+    fn a_joiner_learns_the_host_only_from_its_reply_and_never_from_a_punch() {
+        let mut net = Net::new(&[false, true]);
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(2);
+        let (from, now) = (net.nodes[0].public, net.now);
+        let node = &mut net.nodes[1];
+        node.core.datagram(from, &PUNCH, now, &mut node.out);
+        assert!(node.core.joining.as_ref().unwrap().candidates.is_empty());
+        net.tick(5);
+        assert!(net.nodes[1].reached.is_empty());
+        net.decide(0, 1, true);
+        net.tick(5);
+        assert!(net.holds(1, 0));
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+    }
+
+    #[test]
+    fn a_joiner_knocks_at_the_host_at_once_and_then_once_a_second() {
+        let mut net = Net::new(&[true, true]);
+        net.join(1, 0);
+        let (host, start) = (net.nodes[0].public, net.now);
+        let node = &mut net.nodes[1];
+        node.core.tick(start, &mut node.out);
+        let guest = node.core.joining.as_ref().unwrap().guest;
+        node.core.approach(guest, &[host]);
+        let mut knocks = Vec::new();
+        for step in 0..17 {
+            node.core
+                .tick(start + Duration::from_millis(250) * step, &mut node.out);
+            if node
+                .out
+                .sent
+                .drain(..)
+                .any(|(to, sent)| to == host && opens(&sent))
+            {
+                knocks.push(step);
+            }
+        }
+        assert_eq!(knocks, [0, 4, 8, 12, 16]);
+    }
+
+    #[test]
+    fn a_player_links_while_a_flood_of_openings_goes_on() {
+        let mut net = Net::network(2);
+        net.restart(1);
+        let attacker: SocketAddr = "198.51.100.9:4000".parse().unwrap();
+        let target = net.nodes[0].core.public;
+        let mut flood = Tunn::new(StaticSecret::from([7; 32]), target, None, None, 1, None);
+        for _ in 0..8 {
+            net.now += Duration::from_secs(1);
+            let now = net.now;
+            let node = &mut net.nodes[0];
+            node.core.tick(now, &mut node.out);
+            for _ in 0..HANDSHAKE_LIMIT + 50 {
+                let mut buffer = [0; BUFFER];
+                let opening = flood.format_handshake_initiation(&mut buffer, true);
+                if let TunnResult::WriteToNetwork(opening) = opening {
+                    node.core.datagram(attacker, opening, now, &mut node.out);
+                }
+            }
+            let node = &mut net.nodes[1];
+            node.core.tick(now, &mut node.out);
+            net.pump();
+        }
+        assert_eq!(net.link(0, 1), Link::Direct);
+        assert_eq!(net.link(1, 0), Link::Direct);
+    }
+
+    #[test]
+    fn a_knock_back_toward_a_player_already_in_the_network_is_ignored() {
+        let mut net = Net::new(&[true, true]);
+        net.join(1, 0);
+        net.tick(7);
+        assert_eq!(net.link(0, 1), Link::Direct);
+        let stray: SocketAddr = "192.168.1.5:4000".parse().unwrap();
+        let addresses = vec![net.nodes[1].public, stray];
+        net.accept(0, addresses);
+        assert!(net.nodes[0].core.punches.is_empty());
+    }
+
+    #[test]
+    fn an_admission_ends_the_knock_back_with_its_exact_address_first() {
+        let mut net = Net::new(&[true, false]);
+        let guest = net.nodes[1].public;
+        let neighbor = SocketAddr::new(guest.ip(), guest.port() - 1);
+        net.accept(0, vec![neighbor]);
+        net.accept(0, vec![guest]);
+        net.join(1, 0);
+        net.tick(5);
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        let pending: Vec<&Vec<SocketAddr>> = net.nodes[0]
+            .core
+            .punches
+            .iter()
+            .map(|punch| &punch.targets)
+            .collect();
+        assert_eq!(pending, [&vec![neighbor]]);
+    }
+
+    #[test]
+    fn players_who_enter_each_others_codes_join_each_others_networks() {
+        for open in [[false, false], [true, true], [true, false], [false, true]] {
+            let mut net = Net::new(&open);
+            net.join(1, 0);
+            net.join(0, 1);
+            net.tick(12);
+            assert!(!net.nodes[0].core.joining() && !net.nodes[1].core.joining());
+            for (node, other) in [(0, 1), (1, 0)] {
+                assert_eq!(net.names(node, node), [name(0), name(1)]);
+                assert_eq!(net.names(node, other), [name(0), name(1)]);
+                assert!(net.events(node).contains(&Event::Roster(net.id(other))));
+            }
+            assert_eq!(
+                (net.link(0, 1), net.link(1, 0)),
+                (Link::Direct, Link::Direct)
+            );
+            assert_eq!(net.nodes[0].core.peers.iter().flatten().count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_mutual_join_waits_for_both_approvals() {
+        let mut net = Net::new(&[true, true]);
+        for node in &mut net.nodes {
+            node.approving = false;
+        }
+        net.join(1, 0);
+        net.join(0, 1);
+        net.tick(6);
+        assert!(net.nodes[0].core.joining() && net.nodes[1].core.joining());
+        for (node, other) in [(0, 1), (1, 0)] {
+            assert_eq!(asking(&net, node, &net.id(node)), [net.key(other)]);
+        }
+        net.decide(0, 1, true);
+        net.tick(3);
+        assert!(net.nodes[0].core.joining() && !net.nodes[1].core.joining());
+        assert!(net.holds(1, 0) && !net.holds(0, 1));
+        net.decide(1, 0, true);
+        net.tick(3);
+        assert!(!net.nodes[0].core.joining() && net.holds(0, 1));
+    }
+
+    #[test]
+    fn a_host_who_is_joining_elsewhere_still_admits_other_players() {
+        let mut net = Net::new(&[true, false, false]);
+        net.nodes[2].approving = false;
+        net.join(0, 2);
+        net.join(1, 0);
+        net.tick(8);
+        assert!(net.nodes[0].core.joining());
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        assert!(net.holds(1, 0));
+    }
+
+    #[test]
+    fn a_player_with_a_new_address_is_followed() {
+        let mut net = Net::new(&[true, false]);
+        net.join(1, 0);
+        net.tick(5);
+        net.events(0);
+        let moved: SocketAddr = "203.0.113.77:4000".parse().unwrap();
+        net.nodes[1].public = moved;
+        net.nodes[1].reached.clear();
+        net.tick(20);
+        assert_eq!(
+            (net.link(0, 1), net.link(1, 0)),
+            (Link::Direct, Link::Direct)
+        );
+        let guest = net.nodes[1].core.key();
+        assert!(net.events(0).contains(&Event::Path(guest, moved)));
+        let sent = net.send(0, net.address(1), (MATCH, MATCH), b"followed");
+        assert_eq!(net.frames(1)[0][ETHERNET..], sent);
+    }
+
+    #[test]
+    fn a_host_that_starts_with_an_older_list_takes_the_newer_one_from_a_player() {
+        let mut net = Net::new(&[true; 3]);
+        net.join(1, 0);
+        net.tick(5);
+        let older = net.nodes[0].core.rosters().to_vec();
+        net.join(2, 0);
+        net.tick(8);
+        net.resume(0, older, &[]);
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        net.tick(KNOCK_IDLE.as_secs() + 2 * DIGEST_BEATS);
+        assert_eq!(net.names(0, 0), [name(0), name(1), name(2)]);
+        assert_eq!(net.link(0, 2), Link::Direct);
+    }
+
+    #[test]
+    fn an_older_list_and_the_list_of_another_network_change_nothing() {
+        let mut net = Net::network(3);
+        let older = net.roster(1, 0).unwrap().bytes().to_vec();
+        let removed = net.nodes[2].core.key();
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &removed, now, out)
+        });
+        assert_eq!(net.names(1, 0), [name(0), name(1)]);
+        let (player, stranger) = (net.key(1), Identity::new(&secret()).unwrap());
+        let other = Roster::found(&stranger, player, "Other", u64::MAX / 2).unwrap();
+        let host = net.address(0);
+        assert_eq!(net.link(1, 0), Link::Direct);
+        for list in [older.as_slice(), other.bytes(), &older[..older.len() - 1]] {
+            net.events(0);
+            net.act(1, |core, _, out| {
+                let slot = core.slot(host).unwrap();
+                core.tell(slot, &Message::List(list), out);
+            });
+            assert_eq!(net.names(0, 0), [name(0), name(1)]);
+            assert!(net.events(0).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_full_list_fits_the_common_mtu_even_through_a_relay_over_ipv6() {
+        let mut net = Net::network(3);
+        net.cut = vec![(0, 2), (2, 0)];
+        net.tick(PATH_SILENCE.as_secs() + 6);
+        assert_eq!(net.link(0, 2), Link::Relayed);
+        let (now, node) = (net.now, &mut net.nodes[0]);
+        fill(&mut node.core, "Sixteen-letters.");
+        for player in node.core.rosters[0].players().to_vec() {
+            let network = &node.core.hosting[0].network;
+            let roster = &mut node.core.rosters[0];
+            roster.rename(&player.key, "Sixteen-letters.", 1, network);
+        }
+        node.out.sent.clear();
+        node.core.spread(&node.core.first(), now, &mut node.out);
+        let list = node.core.rosters[0].bytes().len();
+        let direct = list + message::WRAP - 4 + TUNNEL_OVERHEAD;
+        let relayed = direct + message::WRAP + TUNNEL_OVERHEAD;
+        let sizes = node.out.sent.iter().map(|(_, sealed)| sealed.len());
+        let mut sent: Vec<usize> = sizes.collect();
+        sent.sort_unstable();
+        assert_eq!(sent, [direct, relayed]);
+        assert!(relayed + 48 <= 1500, "{relayed} bytes");
+        assert_eq!(relayed + 48, 1489);
+        net.pump();
+        assert_eq!(net.roster(2, 0), net.roster(0, 0));
+    }
+
+    #[test]
+    fn a_repeated_hint_without_a_new_address_does_not_renew_the_search() {
+        let mut net = Net::network(2);
+        let guest = net.address(1);
+        let slot = net.nodes[0].core.slot(guest).unwrap();
+        let first: SocketAddr = "198.51.100.7:4000".parse().unwrap();
+        let second: SocketAddr = "198.51.100.8:4000".parse().unwrap();
+        let eager = |net: &Net| net.nodes[0].core.peers[slot].as_ref().unwrap().eager;
+        let start = net.now;
+        net.nodes[0].core.hint(slot, &[first], start);
+        assert_eq!(eager(&net), start + EAGER);
+        let later = start + Duration::from_secs(3);
+        net.nodes[0].core.hint(slot, &[first], later);
+        assert_eq!(eager(&net), start + EAGER);
+        net.nodes[0].core.hint(slot, &[first, second], later);
+        assert_eq!(eager(&net), later + EAGER);
+    }
+
+    #[test]
+    fn players_introduce_players_behind_routers_to_each_other() {
+        let mut net = Net::new(&[true, false, false]);
+        net.join(1, 0);
+        net.tick(5);
+        net.join(2, 0);
+        net.tick(12);
+        assert_eq!(net.names(1, 0), [name(0), name(1), name(2)]);
+        assert_eq!(
+            (net.link(1, 2), net.link(2, 1)),
+            (Link::Direct, Link::Direct)
+        );
+        let target = net.address(2);
+        let sent = net.send(1, target, (MATCH, MATCH), b"direct");
+        assert_eq!(net.frames(2)[0][ETHERNET..], sent);
+    }
+
+    #[test]
+    fn a_pair_without_a_direct_path_plays_through_a_player() {
+        let mut net = Net::new(&[true, false, false]);
+        net.cut = vec![(1, 2), (2, 1)];
+        net.join(1, 0);
+        net.tick(5);
+        net.join(2, 0);
+        net.tick(12);
+        assert_eq!(
+            (net.link(1, 2), net.link(2, 1)),
+            (Link::Relayed, Link::Relayed)
+        );
+        let (first, second) = (net.address(1), net.address(2));
+        let large = vec![7; 1254];
+        let there = net.send(1, second, (MATCH, MATCH), &large);
+        assert_eq!(there.len(), 1282);
+        assert_eq!(net.frames(2)[0][ETHERNET..], there);
+        let back = net.send(2, first, (MATCH, MATCH), b"back");
+        assert_eq!(net.frames(1)[0][ETHERNET..], back);
+        assert!(net.frames(0).is_empty());
+        net.send(1, LAST, (SEARCH, DISCOVERY), b"search");
+        assert_eq!((net.frames(0).len(), net.frames(2).len()), (1, 1));
+        net.cut.clear();
+        net.tick(20);
+        assert_eq!(
+            (net.link(1, 2), net.link(2, 1)),
+            (Link::Direct, Link::Direct)
+        );
+    }
+
+    #[test]
+    fn a_player_relays_at_most_its_budget_per_second() {
+        let mut net = Net::new(&[true, false, false]);
+        net.cut = vec![(1, 2), (2, 1)];
+        net.join(1, 0);
+        net.tick(5);
+        net.join(2, 0);
+        net.tick(12);
+        let second = net.address(2);
+        for _ in 0..RELAY_BUDGET + 100 {
+            net.send(1, second, (MATCH, MATCH), b"x");
+        }
+        let carried = net.frames(2).len();
+        assert!(carried > 0 && carried <= RELAY_BUDGET as usize, "{carried}");
+        net.tick(1);
+        net.frames(2);
+        net.send(1, second, (MATCH, MATCH), b"x");
+        assert_eq!(net.frames(2).len(), 1);
+    }
+
+    #[test]
+    fn the_largest_packet_and_an_oversized_request_do_not_stop_a_relay() {
+        let mut net = Net::new(&[true, false, false]);
+        net.cut = vec![(1, 2), (2, 1)];
+        net.join(1, 0);
+        net.tick(5);
+        net.join(2, 0);
+        net.tick(12);
+        assert_eq!(net.link(1, 2), Link::Relayed);
+        let target = net.address(2);
+        let full = net.send(1, target, (MATCH, MATCH), &vec![7; PACKET_LIMIT - 28]);
+        assert_eq!(full.len(), PACKET_LIMIT);
+        assert_eq!(net.frames(2)[0][ETHERNET..], full);
+
+        let (own, relay) = (net.address(1), net.address(0));
+        let to = net.nodes[0].public;
+        let node = &mut net.nodes[1];
+        let slot = node.core.slot(relay).unwrap();
+        let peer = node.core.peers[slot].as_mut().unwrap();
+        let huge = message::build(&Message::Relay(target, &[9; 1540]), own, relay);
+        let mut room = [0; 2048];
+        let TunnResult::WriteToNetwork(sealed) = peer.tunnel.encapsulate(&huge, &mut room) else {
+            panic!("no session");
+        };
+        node.out.send(to, sealed);
+        net.pump();
+        let sent = net.send(1, target, (MATCH, MATCH), b"still relayed");
+        assert_eq!(net.frames(2)[0][ETHERNET..], sent);
+    }
+
+    #[test]
+    fn a_dead_direct_path_falls_back_to_a_player_and_recovers() {
+        let mut net = Net::network(3);
+        assert_eq!(
+            (net.link(1, 2), net.link(2, 1)),
+            (Link::Direct, Link::Direct)
+        );
+        net.cut = vec![(1, 2), (2, 1)];
+        net.tick(PATH_SILENCE.as_secs() + 6);
+        assert_eq!(
+            (net.link(1, 2), net.link(2, 1)),
+            (Link::Relayed, Link::Relayed)
+        );
+        let target = net.address(2);
+        let sent = net.send(1, target, (MATCH, MATCH), b"relayed");
+        assert_eq!(net.frames(2)[0][ETHERNET..], sent);
+        net.cut.clear();
+        net.tick(3);
+        assert_eq!(
+            (net.link(1, 2), net.link(2, 1)),
+            (Link::Direct, Link::Direct)
+        );
+    }
+
+    #[test]
+    fn an_idle_player_is_asked_every_twenty_five_seconds_and_a_playing_one_every_second() {
+        let mut net = Net::network(2);
+        net.tick(2 * EAGER.as_secs());
+        let watched = [
+            Message::Ping(0, false),
+            Message::Links(vec![LAST]),
+            digest(&net.nodes[0].core.rosters[0]),
+        ];
+        let fast = IDLE_BEATS - 2;
+        assert_eq!(net.sent(2 * IDLE_BEATS, (0, 1), None, &watched), [2, 2, 2]);
+        assert_eq!(net.sent(10, (0, 1), Some(1), &watched)[0], 10);
+        let sent = net.sent(fast, (0, 1), None, &watched);
+        let least = [fast, fast / LINKS_BEATS, fast / DIGEST_BEATS].map(|least| least as usize);
+        assert!(sent[0] == least[0] && sent[1] >= least[1] && sent[2] >= least[2]);
+        assert_eq!(net.sent(2 * IDLE_BEATS, (0, 1), None, &watched), [2, 2, 2]);
+        assert_eq!(net.sent(10, (0, 1), Some(0), &watched)[0], 10);
+        assert_eq!(net.link(0, 1), Link::Direct);
+    }
+
+    #[test]
+    fn a_lost_idle_ping_is_asked_again_within_a_second_and_a_dead_path_still_ends() {
+        let mut net = Net::network(2);
+        net.tick(2 * EAGER.as_secs());
+        net.events(0);
+        let size = message::build(&Message::Ping(0, false), LAST, LAST).len() + TUNNEL_OVERHEAD;
+        let mut pinged = Vec::new();
+        for round in 0..=2 * IDLE_BEATS {
+            net.round(|sender, receiver, datagram| {
+                let ping = (sender, receiver) == (0, 1) && datagram.len() == size;
+                if ping {
+                    pinged.push(round);
+                }
+                ping && pinged.len() == 1
+            });
+            assert_eq!(net.link(0, 1), Link::Direct);
+        }
+        let first = pinged[0];
+        assert_eq!(pinged, [first, first + 1, first + 1 + IDLE_BEATS]);
+        let path = |event: &Event| matches!(event, Event::Path(..));
+        assert!(!net.events(0).iter().any(path));
+        net.cut = vec![(0, 1), (1, 0)];
+        net.tick(IDLE_BEATS + PATH_SILENCE.as_secs() + 2);
+        assert_eq!(
+            (net.link(0, 1), net.link(1, 0)),
+            (Link::Offline, Link::Offline)
+        );
+    }
+
+    #[test]
+    fn a_player_who_says_goodbye_shows_offline_at_once_and_is_found_again_on_its_return() {
+        let mut net = Net::network(3);
+        net.tick(EAGER.as_secs());
+        net.act(2, |core, _, out| core.depart(out));
+        assert_eq!(
+            (net.link(0, 2), net.link(1, 2)),
+            (Link::Offline, Link::Offline)
+        );
+        let tunnel = &net.peer(0, 2).tunnel;
+        assert!(tunnel.time_since_last_handshake().is_none() && net.peer(0, 2).gone);
+        assert_eq!(net.link(0, 1), Link::Direct);
+        net.cut = vec![(0, 2), (2, 0), (1, 2), (2, 1)];
+        net.tick(2 * IDLE_BEATS);
+        assert_eq!(
+            (net.shown(0, 2), net.shown(1, 2)),
+            (Link::Offline, Link::Offline)
+        );
+        net.restart(2);
+        net.cut.clear();
+        net.tick(SEARCH_EVERY.as_secs() + 2);
+        assert_eq!(
+            (net.link(0, 2), net.link(2, 0)),
+            (Link::Direct, Link::Direct)
+        );
+        assert_eq!(
+            (net.link(1, 2), net.link(2, 1)),
+            (Link::Direct, Link::Direct)
+        );
+        assert!(!net.peer(0, 2).gone);
+    }
+
+    #[test]
+    fn a_goodbye_reaches_players_behind_a_relay_before_the_relay_hears_its_own() {
+        let mut net = Net::network(3);
+        net.cut = vec![(1, 2), (2, 1)];
+        net.tick(EAGER.as_secs() + PATH_SILENCE.as_secs());
+        assert_eq!(
+            (net.link(1, 2), net.link(2, 1)),
+            (Link::Relayed, Link::Relayed)
+        );
+        net.act(1, |core, _, out| core.depart(out));
+        assert_eq!(
+            (net.link(0, 1), net.link(2, 1)),
+            (Link::Offline, Link::Offline)
+        );
+    }
+
+    #[test]
+    fn a_member_who_reaches_the_host_only_through_a_relay_learns_a_lock_it_missed() {
+        let mut net = Net::new(&[true; 4]);
+        for guest in 1..4 {
+            net.join(guest, 0);
+            net.tick(5);
+        }
+        net.join(2, 1);
+        net.tick(10);
+        let around = [(1, 2), (2, 1)];
+        net.cut = around.to_vec();
+        net.tick(EAGER.as_secs() + PATH_SILENCE.as_secs());
+        assert_eq!(
+            (net.link(1, 2), net.link(2, 1)),
+            (Link::Relayed, Link::Relayed)
+        );
+        net.cut.extend([(0, 2), (2, 0), (3, 2), (2, 3)]);
+        net.tick(IDLE_BEATS + PATH_SILENCE.as_secs() + 2);
+        assert_eq!(net.link(1, 2), Link::Offline);
+        net.act(1, |core, now, out| core.lock(&core.first(), true, now, out));
+        net.cut = around.to_vec();
+        let relayed = (Link::Relayed, Link::Relayed);
+        for _ in 0..EAGER.as_secs() {
+            if (net.link(1, 2), net.link(2, 1)) == relayed {
+                break;
+            }
+            net.tick(1);
+        }
+        assert_eq!((net.link(1, 2), net.link(2, 1)), relayed);
+        net.tick(1);
+        let lock = |net: &Net| net.roster(2, 1).map(Roster::locked);
+        assert_eq!(lock(&net), Some(true));
+        assert_eq!(net.shown(2, 3), Link::Apart);
+        net.cut.extend([(1, 0), (1, 3)]);
+        net.act(1, |core, now, out| {
+            core.lock(&core.first(), false, now, out)
+        });
+        net.cut = around.to_vec();
+        assert_eq!(lock(&net), Some(true));
+        net.tick(IDLE_BEATS + 1);
+        assert_eq!(lock(&net), Some(false));
+        assert_eq!(net.shown(2, 3), Link::Direct);
+    }
+
+    #[test]
+    fn a_crashed_idle_player_shows_offline_everywhere_within_one_idle_ping_and_its_silence() {
+        let mut net = Net::network(3);
+        net.tick(2 * IDLE_BEATS);
+        let size = message::build(&Message::Ping(0, false), LAST, LAST).len() + TUNNEL_OVERHEAD;
+        let mut pinged = false;
+        while !pinged {
+            net.round(|sender, receiver, datagram| {
+                pinged |= (sender, receiver) == (0, 2) && datagram.len() == size;
+                false
+            });
+        }
+        net.cut = vec![(0, 2), (2, 0), (1, 2), (2, 1)];
+        net.tick(IDLE_BEATS + PATH_SILENCE.as_secs() + LINKS_BEATS + 1);
+        assert_eq!(
+            (net.shown(0, 2), net.shown(1, 2)),
+            (Link::Offline, Link::Offline)
+        );
+    }
+
+    #[test]
+    fn a_list_changed_while_a_player_was_away_reaches_them_once_the_host_finds_them_again() {
+        let mut net = Net::network(3);
+        net.tick(EAGER.as_secs() + IDLE_BEATS);
+        net.cut = vec![(0, 2), (2, 0), (1, 2), (2, 1)];
+        net.tick(IDLE_BEATS + PATH_SILENCE.as_secs() + EAGER.as_secs());
+        net.restart(2);
+        net.cut.clear();
+        net.tick(2);
+        assert_eq!(
+            (net.link(0, 2), net.link(2, 0)),
+            (Link::Offline, Link::Direct)
+        );
+        let removed = net.nodes[1].core.key();
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &removed, now, out)
+        });
+        assert_eq!(net.names(2, 0).len(), 3);
+        net.tick(SEARCH_EVERY.as_secs() + 1);
+        assert_eq!(net.link(0, 2), Link::Direct);
+        assert_eq!(net.names(2, 0).len(), 2);
+    }
+
+    #[test]
+    fn an_older_list_is_answered_once_with_the_newer_one_and_only_to_players_it_lists() {
+        let mut net = Net::new(&[true; 3]);
+        net.join(1, 0);
+        net.tick(5);
+        net.join(0, 2);
+        net.tick(10);
+        assert_eq!(net.link(0, 2), Link::Direct);
+        let older = net.nodes[0].core.rosters[0].bytes().to_vec();
+        net.act(0, |core, now, out| core.lock(&core.first(), true, now, out));
+        let newer = net.nodes[0].core.rosters[0].bytes().to_vec();
+        let size = message::build(&Message::List(&newer), LAST, LAST).len() + TUNNEL_OVERHEAD;
+        let host = net.address(0);
+        let mut answered = Vec::new();
+        for asker in [1, 2] {
+            let node = &mut net.nodes[asker];
+            let slot = node.core.slot(host).unwrap();
+            node.core.tell(slot, &Message::List(&older), &mut node.out);
+            let mut lists = 0;
+            net.deliver(|sender, receiver, datagram| {
+                let list = datagram.len() == size && (sender, receiver) == (0, asker);
+                lists += usize::from(list);
+                false
+            });
+            answered.push(lists);
+        }
+        assert_eq!(answered, [1, 0]);
+    }
+
+    #[test]
+    fn a_one_way_path_is_never_used() {
+        let mut net = Net::network(2);
+        net.cut.push((0, 1));
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        assert_eq!(
+            (net.link(0, 1), net.link(1, 0)),
+            (Link::Offline, Link::Offline)
+        );
+        let (first, second) = (net.address(0), net.address(1));
+        net.send(0, second, (MATCH, MATCH), b"there");
+        net.send(1, first, (MATCH, MATCH), b"back");
+        assert!(net.frames(0).is_empty() && net.frames(1).is_empty());
+        net.cut.clear();
+        net.tick(3);
+        assert_eq!(
+            (net.link(0, 1), net.link(1, 0)),
+            (Link::Direct, Link::Direct)
+        );
+    }
+
+    #[test]
+    fn the_host_removes_a_player_for_everyone() {
+        let mut net = Net::network(3);
+        let (removed, network) = (net.nodes[2].core.key(), net.id(0));
+        net.events(2);
+        net.act(1, |core, now, out| {
+            core.remove(&network, &removed, now, out)
+        });
+        assert_eq!(net.names(1, 0), [name(0), name(1), name(2)]);
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &removed, now, out)
+        });
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        assert_eq!(net.names(1, 0), [name(0), name(1)]);
+        assert!(net.events(2).contains(&Event::Removed(net.id(0))));
+        assert!(!net.holds(2, 0));
+        assert!(net.nodes[2].core.peers.iter().flatten().next().is_none());
+        net.tick(3);
+        let target = net.address(1);
+        net.send(0, target, (MATCH, MATCH), b"still playing");
+        assert_eq!(net.frames(1).len(), 1);
+        assert!(net.frames(2).is_empty());
+    }
+
+    #[test]
+    fn a_removed_player_stays_out_until_the_host_lets_it_in_again() {
+        let mut net = Net::network(3);
+        let old = net.code(0);
+        let removed = net.nodes[1].core.key();
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &removed, now, out)
+        });
+        net.tick(3);
+        assert_eq!(net.code(0), old);
+        assert!(!net.holds(1, 0));
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(5);
+        assert_eq!(net.nodes[0].core.applicants(&net.id(0)).len(), 1);
+        net.nodes[0].approving = true;
+        net.tick(5);
+        assert_eq!(net.names(0, 0), [name(0), name(1), name(2)]);
+        assert_eq!(net.names(2, 0), [name(0), name(1), name(2)]);
+    }
+
+    #[test]
+    fn a_player_removed_while_away_learns_it_on_return() {
+        for restarted in [false, true] {
+            let mut net = Net::network(3);
+            net.cut = vec![(0, 1), (1, 0), (1, 2), (2, 1)];
+            let removed = net.nodes[1].core.key();
+            net.act(0, |core, now, out| {
+                core.remove(&core.first(), &removed, now, out)
+            });
+            net.tick(10);
+            assert_eq!(net.names(2, 0), [name(0), name(2)]);
+            assert_eq!(net.names(1, 0).len(), 3);
+            if restarted {
+                net.restart(0);
+                net.restart(2);
+            }
+            net.events(1);
+            net.cut.clear();
+            net.tick(40);
+            assert!(net.events(1).contains(&Event::Removed(net.id(0))));
+            assert!(!net.holds(1, 0));
+        }
+    }
+
+    #[test]
+    fn a_leave_that_did_not_reach_the_host_is_told_when_the_host_knocks() {
+        let mut net = Net::network(3);
+        net.cut = vec![(0, 1), (1, 0), (1, 2), (2, 1)];
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        net.part(1, 0);
+        net.act(1, |core, now, _| core.join(&[9; 8], 7, now));
+        net.cut.clear();
+        net.tick(40);
+        assert_eq!(net.names(0, 0).len(), 3);
+        net.nodes[1].core.cancel();
+        net.tick(40);
+        assert_eq!(net.names(0, 0), [name(0), name(2)]);
+        assert_eq!(net.names(2, 0), [name(0), name(2)]);
+        let left = key::tunnel(&net.nodes[1].core.key()).unwrap();
+        assert!(net.nodes[0].core.rosters[0].gone(&left));
+    }
+
+    #[test]
+    fn a_leave_is_told_to_a_host_who_is_a_fellow_in_the_own_network() {
+        let mut net = Net::new(&[true, true]);
+        net.join(0, 1);
+        net.tick(5);
+        net.join(1, 0);
+        net.tick(5);
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        net.cut = vec![(0, 1), (1, 0)];
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        net.part(1, 0);
+        net.cut.clear();
+        net.tick(40);
+        assert_eq!(net.names(0, 0), [name(0)]);
+        assert_eq!(net.names(1, 1), [name(0), name(1)]);
+        assert_eq!(
+            (net.link(0, 1), net.link(1, 0)),
+            (Link::Direct, Link::Direct)
+        );
+    }
+
+    #[test]
+    fn joining_again_ends_only_the_farewell_to_that_network() {
+        let mut net = Net::new(&[true, true, true]);
+        net.join(2, 0);
+        net.tick(5);
+        net.join(2, 1);
+        net.tick(5);
+        assert_eq!((net.names(0, 0).len(), net.names(1, 1).len()), (2, 2));
+        net.cut = vec![(2, 0), (0, 2), (2, 1), (1, 2)];
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        let farewells = [net.part(2, 0), net.part(2, 1)];
+        net.nodes[2].core.set_farewells(&farewells);
+        net.cut.clear();
+        net.join(2, 0);
+        net.tick(40);
+        assert_eq!(net.names(0, 0), [name(0), name(2)]);
+        assert_eq!(net.names(1, 1), [name(1)]);
+    }
+
+    #[test]
+    fn a_player_who_left_unheard_and_enters_the_code_again_stays_in() {
+        let mut net = Net::network(2);
+        net.cut = vec![(0, 1), (1, 0)];
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        net.part(1, 0);
+        net.cut.clear();
+        net.join(1, 0);
+        net.tick(8);
+        assert!(!net.nodes[1].core.joining());
+        assert!(net.holds(1, 0));
+        let (guest, network) = (net.address(1), net.id(0));
+        assert_eq!(net.link(0, 1), Link::Direct);
+        net.act(0, |core, _, out| {
+            let slot = core.slot(guest).unwrap();
+            core.tell(slot, &Message::Digest(network, [9; 32]), out);
+        });
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+    }
+
+    #[test]
+    fn joining_a_network_that_is_already_known_keeps_what_was_known() {
+        let mut net = Net::network(3);
+        net.events(0);
+        net.nodes[0].public = "203.0.113.50:4000".parse().unwrap();
+        net.restart(0);
+        let removed = net.nodes[2].core.key();
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &removed, now, out)
+        });
+        net.tick(10);
+        assert_eq!(net.names(1, 0).len(), 3);
+        net.join(0, 1);
+        net.tick(10);
+        assert!(net.events(0).contains(&Event::Roster(net.id(1))));
+        assert_eq!(net.names(0, 1), [name(0), name(1)]);
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        assert_eq!(net.names(1, 0), [name(0), name(1)]);
+        assert_eq!(net.link(0, 1), Link::Direct);
+    }
+
+    #[test]
+    fn a_request_from_another_address_than_its_handshake_gets_no_answer() {
+        let mut net = Net::new(&[true, true, true]);
+        net.join(1, 0);
+        net.tick(5);
+        net.join(2, 0);
+        net.tick(3);
+        assert!(net.nodes[2].core.joining.as_ref().unwrap().from.is_some());
+        let forged: SocketAddr = "203.0.113.200:4000".parse().unwrap();
+        net.nodes[2].public = forged;
+        net.tick(2);
+        assert!(!net.nodes[0].reached.contains(&forged));
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+    }
+
+    #[test]
+    fn only_players_with_a_working_path_say_how_the_node_is_seen() {
+        let mut net = Net::network(3);
+        assert!(net.nodes[1].core.reflexive().is_some());
+        net.cut = vec![(0, 1), (1, 0), (2, 1), (1, 2)];
+        net.tick(10);
+        assert_eq!(net.nodes[1].core.reflexive(), None);
+    }
+
+    #[test]
+    fn a_stranger_whose_key_is_not_marked_gets_no_seat() {
+        let mut net = Net::new(&[true, true]);
+        let (secret, target) = (net.nodes[1].core.secret.clone(), net.nodes[0].core.public);
+        let mut stranger = Tunn::new(secret, target, None, None, 1, None);
+        let mut buffer = [0; BUFFER];
+        let opening = stranger.format_handshake_initiation(&mut buffer, true);
+        let TunnResult::WriteToNetwork(opening) = opening else {
+            panic!("no opening");
+        };
+        let (from, now) = (net.nodes[1].public, net.now);
+        let node = &mut net.nodes[0];
+        node.core.datagram(from, opening, now, &mut node.out);
+        assert!(node.core.guests.iter().all(Option::is_none));
+        assert!(node.out.sent.is_empty());
+    }
+
+    #[test]
+    fn a_player_who_leaves_disappears_for_everyone_and_the_code_stays() {
+        let mut net = Net::network(3);
+        let (code, network, host) = (net.code(0), net.id(0), net.key(0));
+        net.act(1, |core, now, out| {
+            assert_eq!(core.leave(&network, now, out), Some(host));
+        });
+        assert!(!net.holds(1, 0));
+        assert_eq!(net.names(0, 0), [name(0), name(2)]);
+        assert_eq!(net.names(2, 0), [name(0), name(2)]);
+        assert_eq!(net.code(0), code);
+        net.act(0, |core, now, out| {
+            assert!(core.leave(&network, now, out).is_none())
+        });
+        assert_eq!(net.names(2, 0), [name(0), name(2)]);
+    }
+
+    #[test]
+    fn a_player_who_is_removed_or_leaves_must_be_approved_again_despite_an_old_letter() {
+        for removed in [true, false] {
+            let mut net = Net::new(&[true, false]);
+            net.nodes[0].approving = false;
+            net.join(1, 0);
+            net.tick(3);
+            let old = net.letter(1).unwrap();
+            net.decide(0, 1, true);
+            net.tick(5);
+            assert_eq!(net.names(0, 0), [name(0), name(1)]);
+            let declined = Event::Reply(old.guest, Verdict::Refused(Refusal::Declined));
+            net.hand(old);
+            let (network, player) = (net.id(0), net.key(1));
+            net.events(0);
+            if removed {
+                net.act(0, |core, now, out| core.remove(&network, &player, now, out));
+                assert!(net.events(0).contains(&declined));
+            } else {
+                net.act(1, |core, now, out| {
+                    core.leave(&network, now, out);
+                });
+            }
+            net.tick(3);
+            assert_eq!(net.names(0, 0), [name(0)]);
+            assert!(net.nodes[0].core.accepted(&network).is_empty());
+            let (secret, now) = (net.code(0), net.now);
+            net.nodes[1].core.join(&secret, 8, now);
+            net.tick(5);
+            assert_eq!(asking(&net, 0, &network), [net.key(1)]);
+            assert_eq!(net.names(0, 0), [name(0)]);
+        }
+    }
+
+    #[test]
+    fn a_leave_counts_only_for_the_network_it_names() {
+        let mut net = Net::network(2);
+        let host = net.address(0);
+        let leave = |net: &mut Net, network: Key| {
+            net.act(1, |core, _, out| {
+                let slot = core.slot(host).unwrap();
+                core.tell(slot, &Message::Leave(network), out);
+            });
+        };
+        let stranger = Identity::new(&secret()).unwrap().key();
+        for network in [stranger, net.key(0), net.id(1)] {
+            leave(&mut net, network);
+            assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        }
+        let own = net.id(0);
+        leave(&mut net, own);
+        assert_eq!(net.names(0, 0), [name(0)]);
+    }
+
+    #[test]
+    fn a_player_holds_two_lists_of_one_host_apart_and_leaves_the_one_it_names() {
+        let mut net = Net::new(&[true, true]);
+        net.join(1, 0);
+        net.tick(5);
+        let first = net.id(0);
+        let second = net.create(0);
+        net.join_to(1, 0, &second);
+        net.tick(5);
+        assert!(!net.nodes[1].core.joining());
+        let held = |net: &Net, node: usize| -> Vec<(Key, Key)> {
+            let rosters = net.nodes[node].core.rosters().iter();
+            rosters
+                .map(|roster| (roster.network(), roster.host()))
+                .collect()
+        };
+        let (host, own) = (net.key(0), (net.id(1), net.key(1)));
+        assert_eq!(held(&net, 1), [own, (first, host), (second, host)]);
+        let both = [name(0), name(1)];
+        for network in [first, second] {
+            assert_eq!(net.listed(1, &network), both);
+        }
+        net.act(1, |core, now, out| {
+            assert_eq!(core.leave(&second, now, out), Some(host));
+        });
+        assert_eq!(net.listed(0, &second), [name(0)]);
+        assert_eq!(net.names(0, 0), both);
+        assert_eq!(held(&net, 1), [own, (first, host)]);
+        assert_eq!(net.link(0, 1), Link::Direct);
+        net.act(1, |core, now, out| {
+            assert_eq!(core.leave(&first, now, out), Some(host));
+        });
+        assert_eq!(net.names(0, 0), [name(0)]);
+    }
+
+    #[test]
+    fn a_handed_over_network_keeps_its_players_who_then_tell_the_new_host() {
+        let mut net = Net::network(3);
+        let network = net.id(0);
+        let (old, new, guest) = (net.key(0), net.key(1), net.key(2));
+        let key = hosted(&net.nodes[0].secret);
+        let mut moved = Roster::found(&key, new, &name(1), 1000).unwrap();
+        for (player, node) in [(old, 0), (guest, 2)] {
+            moved.admit(player, &name(node), 1000, &key).unwrap();
+        }
+        let core = &mut net.nodes[0].core;
+        let fresh = Identity::new(&secret()).unwrap();
+        core.rosters
+            .insert(0, Roster::found(&fresh, old, &name(0), 1).unwrap());
+        core.hosting = vec![Hosting::new(fresh, [0; 32], &old)];
+        let core = &mut net.nodes[1].core;
+        core.hosting = vec![Hosting::new(key, [0; 32], &new)];
+        core.rosters = vec![moved];
+        net.act(1, |core, now, out| core.spread(&core.first(), now, out));
+        let host = |node| net.list(node, &network).map(Roster::host);
+        let hosts: Vec<Option<Key>> = (0..3).map(host).collect();
+        assert_eq!(hosts, [Some(new); 3]);
+        net.act(2, |core, now, out| core.rename("Renamed", now, out));
+        let renamed = [name(0), name(1), "Renamed".to_owned()];
+        assert_eq!(net.listed(1, &network), renamed);
+        net.act(2, |core, now, out| {
+            assert_eq!(core.leave(&network, now, out), Some(new));
+        });
+        assert_eq!(net.listed(1, &network), [name(0), name(1)]);
+        assert_eq!(net.listed(0, &network), [name(0), name(1)]);
+        assert!(net.listed(2, &network).is_empty());
+    }
+
+    #[test]
+    fn a_restarted_player_finds_the_network_through_remembered_addresses() {
+        let mut net = Net::new(&[false, false]);
+        net.join(1, 0);
+        net.tick(8);
+        assert_eq!(net.link(0, 1), Link::Direct);
+        net.nodes[1].reached.clear();
+        net.restart(1);
+        assert_eq!(net.link(1, 0), Link::Offline);
+        net.tick(4);
+        assert_eq!(
+            (net.link(0, 1), net.link(1, 0)),
+            (Link::Direct, Link::Direct)
+        );
+        net.nodes[0].reached.clear();
+        net.nodes[1].reached.clear();
+        net.restart(0);
+        net.restart(1);
+        net.tick(KNOCK_IDLE.as_secs() + 4);
+        assert_eq!(
+            (net.link(0, 1), net.link(1, 0)),
+            (Link::Direct, Link::Direct)
+        );
+    }
+
+    #[test]
+    fn a_player_who_was_away_catches_up_on_the_network() {
+        let mut net = Net::network(2);
+        net.nodes
+            .extend(Net::new(&[true, true, true]).nodes.split_off(2));
+        net.cut = vec![(0, 1), (1, 0)];
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        net.join(2, 0);
+        net.tick(5);
+        assert_eq!(net.names(0, 0), [name(0), name(1), name(2)]);
+        assert_eq!(net.names(1, 0), [name(0), name(1)]);
+        net.cut.clear();
+        net.tick(KNOCK_IDLE.as_secs() + 8);
+        assert_eq!(net.names(1, 0), [name(0), name(1), name(2)]);
+        assert_eq!(net.link(1, 2), Link::Direct);
+    }
+
+    #[test]
+    fn a_wrong_code_leads_nowhere_and_a_full_network_turns_newcomers_away() {
+        let mut net = Net::new(&[true, true]);
+        net.act(1, |core, now, _| core.join(&[9; 8], 7, now));
+        net.tick(JOIN_PATIENCE.as_secs());
+        assert!(net.nodes[1].core.joining());
+        net.tick(1);
+        assert!(!net.nodes[1].core.joining());
+        assert_eq!(net.events(1), [Event::TimedOut]);
+        assert_eq!(net.names(0, 0), [name(0)]);
+
+        fill(&mut net.nodes[0].core, "Guest");
+        net.nodes[0].approving = false;
+        net.join(1, 0);
+        net.tick(3);
+        assert_eq!(net.events(1), [Event::Refused(Refusal::Full)]);
+        assert!(!net.nodes[1].core.joining());
+        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
+        net.join(1, 0);
+        net.nodes[1].core.cancel();
+        net.tick(3);
+        assert!(net.events(1).is_empty());
+    }
+
+    #[test]
+    fn a_search_reaches_every_player_and_the_answer_comes_back() {
+        let mut net = Net::network(3);
+        let addresses = [net.address(0), net.address(1), net.address(2)];
+        for everyone in [LAST, Ipv4Addr::BROADCAST] {
+            let search = net.send(0, everyone, (SEARCH, DISCOVERY), b"search");
+            for player in [1, 2] {
+                let frames = net.frames(player);
+                assert_eq!(frames.len(), 1);
+                assert_eq!(frames[0][..6], EVERYONE);
+                assert_eq!(frames[0][6..12], packet::hardware(addresses[0]));
+                assert_eq!(frames[0][ETHERNET..], search);
+            }
+            assert!(net.frames(0).is_empty());
+        }
+        let answer = net.send(1, addresses[0], (DISCOVERY, SEARCH), b"host");
+        let frames = net.frames(0);
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0][..6], station(0));
+        assert_eq!(frames[0][6..12], packet::hardware(addresses[1]));
+        assert_eq!(frames[0][ETHERNET..], answer);
+        assert!(net.frames(2).is_empty());
+    }
+
+    #[test]
+    fn the_adapter_gets_an_arp_answer_for_neighbors_only() {
+        let mut net = Net::network(2);
+        let (own, other) = (net.address(0), net.address(1));
+        let mut ask = |origin: Ipv4Addr, wanted: Ipv4Addr| {
+            let node = &mut net.nodes[0];
+            node.core
+                .frame(&request(station(0), origin, wanted), net.now, &mut node.out);
+            std::mem::take(&mut node.out.frames)
+        };
+        let answers = ask(own, other);
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0][..6], station(0));
+        assert_eq!(answers[0][6..12], packet::hardware(other));
+        assert_eq!(ask(own, Ipv4Addr::new(10, 186, 77, 77)).len(), 1);
+        assert!(ask(own, own).is_empty());
+        assert!(ask(Ipv4Addr::UNSPECIFIED, other).is_empty());
+        assert!(ask(own, LAST).is_empty());
+        assert!(ask(own, Ipv4Addr::new(192, 168, 1, 1)).is_empty());
+    }
+
+    #[test]
+    fn traffic_outside_the_game_never_leaves() {
+        let mut net = Net::network(2);
+        let other = net.address(1);
+        net.send(0, other, (MATCH, 445), b"smb");
+        net.send(0, LAST, (5353, 5353), b"mdns");
+        net.send(0, Ipv4Addr::new(10, 186, 9, 9), (MATCH, MATCH), b"nobody");
+        let spoofed = datagram(other, other, MATCH, MATCH, b"spoofed");
+        net.act(0, |core, now, out| core.frame(&wrap(&spoofed), now, out));
+        assert!(net.frames(1).is_empty());
+        net.send(0, other, (MATCH, MATCH), b"game");
+        assert_eq!(net.frames(1).len(), 1);
+    }
+
+    #[test]
+    fn a_modified_client_cannot_reach_other_ports_or_fake_its_address() {
+        let mut net = Net::network(3);
+        let (victim, attacker, third) = (net.address(0), net.address(1), net.address(2));
+        net.inject(1, 0, &datagram(attacker, victim, MATCH, 445, b"smb"));
+        net.inject(
+            1,
+            0,
+            &datagram(attacker, victim, DISCOVERY, SEARCH, b"unasked"),
+        );
+        net.inject(1, 0, &datagram(third, victim, MATCH, MATCH, b"spoofed"));
+        net.inject(1, 0, &datagram(attacker, third, MATCH, MATCH, b"misrouted"));
+        assert!(net.frames(0).is_empty());
+        net.inject(1, 0, &datagram(attacker, victim, MATCH, MATCH, b"allowed"));
+        assert_eq!(net.frames(0).len(), 1);
+    }
+
+    #[test]
+    fn joiners_do_not_share_a_session_index() {
+        let mut net = Net::new(&[true, true, true]);
+        net.join(1, 0);
+        net.join(2, 0);
+        let mut index = |node: usize| {
+            let joining = net.nodes[node].core.joining.as_mut().unwrap();
+            let mut buffer = [0; 148];
+            match joining
+                .tunnel
+                .format_handshake_initiation(&mut buffer, true)
+            {
+                TunnResult::WriteToNetwork(packet) => {
+                    u32::from_le_bytes(packet[4..8].try_into().unwrap()) >> 8
+                }
+                _ => panic!("no initiation"),
+            }
+        };
+        let (one, two) = (index(1), index(2));
+        assert_ne!(one, two);
+        assert!(one != JOINING && two != JOINING);
+    }
+
+    #[test]
+    fn oversized_datagrams_are_dropped_before_any_tunnel_sees_them() {
+        let mut net = Net::new(&[true, true, true]);
+        net.join(1, 0);
+        net.tick(5);
+        net.join(2, 0);
+        net.tick(1);
+        assert!(net.nodes[2].core.joining());
+        let flood = |net: &mut Net, node: usize, base: u32| {
+            let (from, base) = (net.nodes[1].public, base ^ net.nodes[node].core.mask);
+            for index in 0..=255 {
+                let mut datagram = vec![0; 2048];
+                datagram[0] = 4;
+                datagram[4..8].copy_from_slice(&(base << 8 | index).to_le_bytes());
+                let target = &mut net.nodes[node];
+                target
+                    .core
+                    .datagram(from, &datagram, net.now, &mut target.out);
+            }
+        };
+        flood(&mut net, 0, 0);
+        flood(&mut net, 0, GUESTS);
+        flood(&mut net, 2, JOINING);
+        net.tick(5);
+        assert_eq!(net.names(2, 0), [name(0), name(1), name(2)]);
+        assert_eq!(net.link(0, 1), Link::Direct);
+    }
+
+    #[test]
+    fn an_oversized_game_packet_is_dropped() {
+        let mut net = Net::network(2);
+        let (victim, attacker) = (net.address(0), net.address(1));
+        let long = datagram(attacker, victim, MATCH, MATCH, &[7; PACKET_LIMIT - 27]);
+        assert_eq!(long.len(), PACKET_LIMIT + 1);
+        net.inject(1, 0, &long);
+        assert!(net.frames(0).is_empty());
+        net.inject(1, 0, &datagram(attacker, victim, MATCH, MATCH, b"allowed"));
+        assert_eq!(net.frames(0).len(), 1);
+    }
+
+    #[test]
+    fn players_tell_each_other_how_they_are_seen() {
+        let mut net = Net::network(3);
+        let SocketAddr::V4(public) = net.nodes[1].public else {
+            panic!("the test network is IPv4");
+        };
+        assert_eq!(net.nodes[1].core.reflexive(), Some(public));
+        net.act(1, |core, _, _| core.announce(vec![SocketAddr::V4(public)]));
+        assert_eq!(net.nodes[1].core.reflexive(), None);
+    }
+
+    #[test]
+    fn how_the_node_is_seen_needs_two_witnesses_who_agree() {
+        let mut net = Net::network(4);
+        let witnesses: Vec<Key> = (0..3).map(|node| net.nodes[node].core.key()).collect();
+        let left: SocketAddr = "198.51.100.3:40001".parse().unwrap();
+        let right: SocketAddr = "198.51.100.3:40002".parse().unwrap();
+        let SocketAddr::V4(shown) = left else {
+            panic!("an IPv4 address");
+        };
+        let core = &mut net.nodes[3].core;
+        core.seen.clear();
+        witness(&mut core.seen, witnesses[0], left);
+        assert_eq!(core.reflexive(), None);
+        witness(&mut core.seen, witnesses[1], right);
+        assert_eq!(core.reflexive(), None);
+        witness(&mut core.seen, witnesses[2], left);
+        assert_eq!(core.reflexive(), Some(shown));
+    }
+
+    #[test]
+    fn the_host_renames_a_player_at_most_once_a_second_and_the_rest_hears_it_later() {
+        let mut net = Net::network(3);
+        net.events(0);
+        net.act(1, |core, now, out| core.rename("Renamed", now, out));
+        assert_eq!(net.events(0), [Event::Roster(net.id(0))]);
+        assert!(net.named(0, 0, "Renamed") && net.named(1, 0, "Renamed"));
+        assert!(!net.named(2, 0, "Renamed"));
+        let listed = |net: &Net, node: usize| {
+            let roster = net.roster(node, 0).unwrap();
+            roster
+                .players()
+                .iter()
+                .any(|player| player.name == "Renamed")
+        };
+        assert!(listed(&net, 0) && !listed(&net, 1));
+        net.act(1, |core, now, out| core.rename("Again", now, out));
+        assert!(net.named(0, 0, "Renamed") && net.named(1, 0, "Again"));
+        net.tick(3 * DIGEST_BEATS);
+        for node in 0..3 {
+            assert!(net.named(node, 0, "Again"), "node {node}");
+        }
+        net.act(1, |core, now, out| core.rename("?!", now, out));
+        assert!(net.named(1, 0, "Again"));
+        net.act(0, |core, now, out| core.rename("Host", now, out));
+        for node in 0..3 {
+            assert!(net.named(node, 0, "Host"), "node {node}");
+        }
+    }
+
+    #[test]
+    fn a_rename_while_the_host_is_away_arrives_when_it_is_back() {
+        let mut net = Net::network(3);
+        net.cut = vec![(0, 1), (1, 0), (0, 2), (2, 0)];
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        net.act(1, |core, now, out| core.rename("Renamed", now, out));
+        net.tick(2 * DIGEST_BEATS);
+        assert!(net.named(1, 0, "Renamed") && !net.named(2, 0, "Renamed"));
+        net.cut.clear();
+        net.tick(KNOCK_IDLE.as_secs() + 3 * DIGEST_BEATS);
+        for node in 0..3 {
+            assert!(net.named(node, 0, "Renamed"), "node {node}");
+        }
+    }
+
+    #[test]
+    fn a_removal_or_a_leave_keeps_the_tunnel_while_another_network_is_shared() {
+        let mut net = Net::new(&[true; 3]);
+        for (guest, host) in [(1, 0), (0, 1), (2, 0), (2, 1)] {
+            net.join(guest, host);
+            net.tick(5);
+        }
+        net.tick(10);
+        let direct = (Link::Direct, Link::Direct);
+        assert_eq!((net.link(0, 1), net.link(1, 0)), direct);
+        assert_eq!((net.link(0, 2), net.link(2, 0)), direct);
+        let slot = net.nodes[0].core.slot(net.address(1));
+        let removed = net.key(1);
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &removed, now, out)
+        });
+        assert!(!net.holds(1, 0) && net.holds(1, 1) && net.holds(0, 1));
+        assert_eq!(net.nodes[0].core.slot(net.address(1)), slot);
+        assert_eq!((net.link(0, 1), net.link(1, 0)), direct);
+        net.part(2, 0);
+        assert!(!net.holds(2, 0));
+        assert_eq!((net.link(0, 2), net.link(2, 0)), direct);
+        let sent = net.send(2, net.address(0), (MATCH, MATCH), b"still playing");
+        assert_eq!(net.frames(0)[0][ETHERNET..], sent);
+    }
+
+    #[test]
+    fn a_newcomer_whose_address_is_taken_is_refused_once_the_host_accepts() {
+        let mut net = Net::new(&[true; 3]);
+        let (taken, twin) = twins();
+        net.rebirth(1, taken);
+        net.rebirth(2, twin);
+        assert_eq!(net.address(1), net.address(2));
+        net.join(1, 0);
+        net.tick(5);
+        net.nodes[0].approving = false;
+        net.join(2, 0);
+        net.tick(3);
+        let guest = net.key(2);
+        let applicant = Applicant {
+            identity: guest,
+            name: name(2),
+        };
+        assert_eq!(net.nodes[0].core.applicants(&net.id(0)), [applicant]);
+        net.decide(0, 2, true);
+        net.events(2);
+        net.tick(3);
+        assert!(!net.nodes[2].core.joining());
+        assert_eq!(net.events(2), [Event::Refused(Refusal::Address)]);
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+    }
+
+    #[test]
+    fn players_of_two_networks_who_share_an_address_get_no_tunnel_while_both_are_listed() {
+        let mut net = Net::new(&[true; 4]);
+        let (first, second) = twins();
+        net.rebirth(1, first);
+        net.rebirth(3, second);
+        for (guest, host) in [(1, 0), (0, 2), (3, 2)] {
+            net.join(guest, host);
+            net.tick(5);
+        }
+        net.tick(5);
+        assert_eq!(net.address(1), net.address(3));
+        let blocked = (Link::Blocked, Link::Blocked);
+        assert_eq!((net.link(0, 1), net.link(0, 3)), blocked);
+        assert_eq!(net.nodes[0].core.slot(net.address(1)), None);
+        assert_eq!(
+            (net.link(0, 2), net.link(2, 0)),
+            (Link::Direct, Link::Direct)
+        );
+        assert_eq!(
+            (net.link(2, 3), net.link(3, 2)),
+            (Link::Direct, Link::Direct)
+        );
+        net.send(0, net.address(1), (MATCH, MATCH), b"nobody");
+        assert!(net.frames(1).is_empty() && net.frames(3).is_empty());
+        net.part(3, 2);
+        net.tick(KNOCK_IDLE.as_secs() + 5);
+        assert_eq!(
+            (net.link(0, 1), net.link(1, 0)),
+            (Link::Direct, Link::Direct)
+        );
+    }
+
+    #[test]
+    fn a_digest_is_answered_per_network_with_its_own_pause() {
+        let mut net = Net::new(&[true, true]);
+        net.join(1, 0);
+        net.tick(5);
+        net.join(0, 1);
+        net.tick(5);
+        let lists = |net: &mut Net, later: u64, asked: &[(Key, [u8; 32])]| {
+            net.now += Duration::from_secs(later);
+            let host = net.address(0);
+            let node = &mut net.nodes[1];
+            let slot = node.core.slot(host).unwrap();
+            for (network, digest) in asked {
+                let digest = Message::Digest(*network, *digest);
+                node.core.tell(slot, &digest, &mut node.out);
+            }
+            let mut lists = 0;
+            net.deliver(|sender, receiver, datagram| {
+                lists += usize::from((sender, receiver) == (0, 1) && datagram.len() > 150);
+                false
+            });
+            lists
+        };
+        let both = [(net.id(0), [1; 32]), (net.id(1), [2; 32])];
+        assert_eq!(lists(&mut net, 0, &both), 2);
+        assert_eq!(lists(&mut net, 3, &both), 0);
+        assert_eq!(lists(&mut net, 1, &both), 2);
+        assert_eq!(lists(&mut net, 4, &both), 0);
+        assert_eq!(lists(&mut net, 4, &both), 2);
+        let stranger = Identity::new(&secret()).unwrap().key();
+        assert_eq!(lists(&mut net, 60, &[(stranger, [3; 32])]), 0);
+    }
+
+    #[test]
+    fn a_list_reaches_only_the_players_of_its_network() {
+        let mut net = Net::new(&[true; 3]);
+        net.join(1, 0);
+        net.tick(5);
+        net.join(0, 2);
+        net.tick(10);
+        let (network, host) = (net.id(0), net.address(0));
+        let lists = |net: &mut Net, asking: usize| {
+            let node = &mut net.nodes[asking];
+            let slot = node.core.slot(host).unwrap();
+            node.core
+                .tell(slot, &Message::Digest(network, [9; 32]), &mut node.out);
+            let mut lists = 0;
+            net.deliver(|sender, receiver, datagram| {
+                lists += usize::from((sender, receiver) == (0, asking) && datagram.len() > 150);
+                false
+            });
+            lists
+        };
+        assert_eq!(lists(&mut net, 2), 0);
+        assert_eq!(lists(&mut net, 1), 1);
+        let (now, node) = (net.now, &mut net.nodes[0]);
+        node.core.rename("Renamed", now, &mut node.out);
+        let mut told = Vec::new();
+        net.deliver(|sender, receiver, datagram| {
+            if sender == 0 && datagram.len() > 150 {
+                told.push(receiver);
+            }
+            false
+        });
+        assert_eq!(told, [1]);
+    }
+
+    #[test]
+    fn links_and_meets_name_only_players_of_a_shared_network() {
+        let mut net = Net::new(&[true; 3]);
+        for (guest, host) in [(1, 0), (2, 0), (0, 2)] {
+            net.join(guest, host);
+            net.tick(5);
+        }
+        net.tick(10);
+        net.cut = vec![(1, 2), (2, 1)];
+        let lost = |sender: usize, receiver: usize, datagram: &[u8]| {
+            (sender, receiver) == (0, 1) && datagram.len() > 150
+        };
+        let (removed, now) = (net.key(2), net.now);
+        let node = &mut net.nodes[0];
+        node.core
+            .remove(&node.core.first(), &removed, now, &mut node.out);
+        net.deliver(lost);
+        assert!(net.holds(1, 0) && !net.holds(2, 0) && net.holds(0, 2));
+        let moved: SocketAddr = "203.0.113.77:4000".parse().unwrap();
+        net.nodes[2].public = moved;
+        for _ in 0..PATH_SILENCE.as_secs() + 4 * LINKS_BEATS {
+            net.round(lost);
+        }
+        let found = |node: usize, other: usize| {
+            let mut peers = net.nodes[node].core.peers.iter().flatten();
+            peers.find(|peer| peer.player == net.key(other)).unwrap()
+        };
+        assert_eq!(found(0, 2).direct, Some(moved));
+        assert!(!found(1, 2).candidates.contains(&moved));
+        assert_eq!(net.link(1, 2), Link::Offline);
+    }
+
+    #[test]
+    fn a_player_relays_only_between_players_of_a_shared_network() {
+        let mut net = Net::new(&[true; 4]);
+        for (guest, host) in [(1, 0), (3, 0), (0, 2), (2, 1)] {
+            net.join(guest, host);
+            net.tick(5);
+        }
+        net.tick(10);
+        let (relay, to) = (net.address(0), net.nodes[0].public);
+        let forwarded = |net: &mut Net, target: usize| {
+            let address = net.address(target);
+            let node = &mut net.nodes[1];
+            let slot = node.core.slot(relay).unwrap();
+            let wrapped = Message::Relay(address, b"sealed");
+            node.core
+                .send(slot, &wrapped, Path::Direct(to), &mut node.out);
+            let mut forwarded = 0;
+            net.deliver(|sender, receiver, _| {
+                forwarded += usize::from((sender, receiver) == (0, target));
+                false
+            });
+            forwarded
+        };
+        assert_eq!(forwarded(&mut net, 3), 1);
+        assert_eq!(forwarded(&mut net, 2), 0);
+        net.cut = vec![(1, 2), (2, 1)];
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        let target = net.address(2);
+        let slot = net.nodes[1].core.slot(relay).unwrap();
+        net.nodes[1].core.peers[slot].as_mut().unwrap().links = vec![target];
+        net.now += BEAT;
+        let (now, node) = (net.now, &mut net.nodes[1]);
+        node.core.tick(now, &mut node.out);
+        let away = node.core.slot(target).unwrap();
+        assert_eq!(node.core.peers[away].as_ref().unwrap().relay, None);
+    }
+
+    #[test]
+    fn a_twin_of_a_player_of_another_network_gets_no_tunnel_and_learns_nothing() {
+        let mut net = Net::new(&[true; 3]);
+        net.join(2, 1);
+        net.tick(5);
+        let mut twin = net.key(0);
+        twin.0[31] ^= 0x80;
+        assert_eq!(key::tunnel(&twin), key::tunnel(&net.key(0)));
+        net.act(1, |core, now, out| {
+            core.rosters[0]
+                .admit(twin, "Twin", 1, &core.hosting[0].network)
+                .unwrap();
+            core.spread(&core.first(), now, out);
+        });
+        net.join(2, 0);
+        net.tick(10);
+        assert!(net.holds(2, 0) && net.named(2, 1, "Twin"));
+        let mut held = net.nodes[1].core.peers.iter().flatten();
+        let decoy = held.find(|peer| peer.player == twin).unwrap();
+        assert!(!decoy.candidates.contains(&net.nodes[0].public));
+        let core = &net.nodes[2].core;
+        let public = key::tunnel(&net.key(0)).unwrap();
+        let mut peers = core.peers.iter().flatten();
+        assert!(peers.all(|peer| peer.public != public));
+        let mut listed = core.rosters().iter().flat_map(Roster::players);
+        let listed = listed.find(|player| player.key == twin).unwrap();
+        let blocked = (Link::Blocked, Link::Blocked);
+        assert_eq!((net.link(2, 0), core.link(listed)), blocked);
+    }
+
+    #[test]
+    fn hints_from_a_third_player_never_push_out_the_addresses_a_player_gave() {
+        let mut net = Net::network(3);
+        net.cut = vec![(0, 1), (1, 0)];
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        let (host, target, now) = (net.address(0), net.address(1), net.now);
+        let given: Vec<SocketAddr> = (1..=4)
+            .map(|index| SocketAddr::from(([192, 0, 2, index], 4000)))
+            .collect();
+        let core = &mut net.nodes[0].core;
+        let slot = core.slot(target).unwrap();
+        core.hint(slot, &given, now);
+        let made_up: Vec<SocketAddr> = (1..=8)
+            .map(|index| SocketAddr::from(([198, 51, 100, index], 4000)))
+            .collect();
+        for _ in 0..3 {
+            net.act(2, |core, _, out| {
+                let slot = core.slot(host).unwrap();
+                core.tell(slot, &Message::Meet(target, made_up.clone()), out);
+            });
+        }
+        let peer = net.nodes[0].core.peers[slot].as_ref().unwrap();
+        assert_eq!(peer.candidates[..given.len()], given[..]);
+        assert!(
+            peer.candidates
+                .iter()
+                .any(|address| made_up.contains(address))
+        );
+    }
+
+    #[test]
+    fn an_offer_fills_only_free_hint_slots_and_settles() {
+        let address =
+            |net: [u8; 3], index: u8| SocketAddr::from(([net[0], net[1], net[2], index], 4000));
+        let given: Vec<SocketAddr> = (1..=6).map(|index| address([192, 0, 2], index)).collect();
+        let made_up: Vec<SocketAddr> = (1..=8)
+            .map(|index| address([198, 51, 100], index))
+            .collect();
+        let mut known = given.clone();
+        assert!(offer(&mut known, &made_up));
+        assert_eq!(known[..CANDIDATE_LIMIT / 2], given[..CANDIDATE_LIMIT / 2]);
+        assert_eq!(known.len(), CANDIDATE_LIMIT);
+        assert!(!offer(&mut known, &made_up));
+        assert!(!offer(&mut known, &given[..2]));
+    }
+
+    #[test]
+    fn a_relay_that_relays_nothing_makes_way_for_the_next_one() {
+        let mut net = Net::network(4);
+        let now = net.now;
+        let target = net.address(2);
+        let core = &mut net.nodes[1].core;
+        let slot = core.slot(target).unwrap();
+        core.peers[slot].as_mut().unwrap().direct = None;
+        for peer in core.peers.iter_mut().flatten() {
+            if peer.direct.is_some() && !peer.links.contains(&target) {
+                peer.links.push(target);
+            }
+        }
+        let first = core.carrier(slot, now).unwrap();
+        let peer = core.peers[slot].as_mut().unwrap();
+        (peer.relay, peer.relayed, peer.trial) = (Some(first), false, now);
+        assert_eq!(core.carrier(slot, now + PATH_SILENCE), Some(first));
+        let later = now + PATH_SILENCE + BEAT;
+        let next = core.carrier(slot, later).unwrap();
+        assert_ne!(next, first);
+        core.peers[slot].as_mut().unwrap().relayed = true;
+        assert_eq!(core.carrier(slot, later), Some(first));
+        let peer = core.peers[slot].as_mut().unwrap();
+        (peer.relay, peer.relayed) = (Some(next), false);
+        assert_eq!(core.carrier(slot, later), Some(first));
+    }
+
+    #[test]
+    fn a_meet_from_a_player_who_shares_no_network_with_its_target_changes_nothing() {
+        let mut net = Net::new(&[true; 3]);
+        net.join(1, 0);
+        net.tick(5);
+        net.join(0, 2);
+        net.tick(5);
+        net.cut = vec![(0, 2), (2, 0)];
+        net.tick(PATH_SILENCE.as_secs() + 2);
+        assert_eq!(net.link(0, 2), Link::Offline);
+        let (host, target) = (net.address(0), net.address(2));
+        let candidates = |net: &Net| {
+            let core = &net.nodes[0].core;
+            let peer = core.peers[core.slot(target).unwrap()].as_ref();
+            peer.unwrap().candidates.clone()
+        };
+        let known = candidates(&net);
+        let elsewhere: SocketAddr = "198.51.100.7:4000".parse().unwrap();
+        net.act(1, |core, _, out| {
+            let slot = core.slot(host).unwrap();
+            core.tell(slot, &Message::Meet(target, vec![elsewhere]), out);
+        });
+        assert_eq!(candidates(&net), known);
+    }
+
+    #[test]
+    fn a_player_removed_unheard_learns_it_through_its_digest_while_another_network_is_shared() {
+        let mut net = Net::new(&[true, true]);
+        net.join(1, 0);
+        net.tick(5);
+        net.join(0, 1);
+        net.tick(5);
+        net.cut = vec![(0, 1), (1, 0)];
+        let removed = net.key(1);
+        net.act(0, |core, now, out| {
+            core.remove(&core.first(), &removed, now, out)
+        });
+        assert!(net.holds(1, 0));
+        net.cut.clear();
+        net.events(1);
+        let size = message::build(&digest(&net.nodes[0].core.rosters[0]), LAST, LAST).len();
+        let mut digests = 0;
+        for _ in 0..2 * IDLE_BEATS {
+            net.round(|sender, receiver, datagram| {
+                let sealed = datagram.len() == size + TUNNEL_OVERHEAD;
+                digests += usize::from((sender, receiver) == (0, 1) && sealed);
+                false
+            });
+        }
+        assert_eq!(digests, 2);
+        assert!(net.events(1).contains(&Event::Removed(net.id(0))));
+        assert!(!net.holds(1, 0));
+        assert_eq!(net.link(1, 0), Link::Direct);
+    }
+
+    fn asking(net: &Net, host: usize, network: &Key) -> Vec<Key> {
+        let applicants = net.nodes[host].core.applicants(network).into_iter();
+        applicants.map(|applicant| applicant.identity).collect()
+    }
+
+    #[test]
+    fn a_host_with_two_networks_takes_each_newcomer_into_the_network_of_its_code() {
+        let mut net = Net::new(&[true, true, true]);
+        net.nodes[0].approving = false;
+        let (first, second) = (net.id(0), net.create(0));
+        assert_ne!(net.code(0), *net.nodes[0].core.invite(&second).unwrap());
+        net.join(1, 0);
+        net.join_to(2, 0, &second);
+        let guest = net.nodes[2].core.joining.as_ref().unwrap().guest;
+        net.tick(3);
+        assert_eq!(asking(&net, 0, &first), [net.key(1)]);
+        assert_eq!(asking(&net, 0, &second), [net.key(2)]);
+        net.decide_in(0, &first, 1, true);
+        net.decide_in(0, &second, 2, true);
+        net.tick(5);
+        let core = &net.nodes[0].core;
+        let mut seats = core.guests.iter().flatten();
+        let seat = seats.find(|seat| seat.public == guest).unwrap();
+        assert_eq!(seat.token, core.hosting[1].token);
+        assert_eq!(net.listed(0, &first), [name(0), name(1)]);
+        assert_eq!(net.listed(0, &second), [name(0), name(2)]);
+        assert!(net.list(1, &first).is_some() && net.list(1, &second).is_none());
+        assert!(net.list(2, &second).is_some() && net.list(2, &first).is_none());
+    }
+
+    #[test]
+    fn a_flood_against_one_code_leaves_the_other_code_alone() {
+        let mut net = Net::new(&[true]);
+        net.create(0);
+        let hosting = &net.nodes[0].core.hosting;
+        let (first, flooded) = (hosting[0].boot_public, hosting[1].boot_public);
+        let token = hosting[0].token;
+        let awaited: SocketAddr = "198.51.100.10:4000".parse().unwrap();
+        net.accept(0, vec![awaited]);
+        let answers = |net: &mut Net| -> Vec<u8> {
+            let sent = std::mem::take(&mut net.nodes[0].out.sent);
+            let kind = |(_, sent): (SocketAddr, Vec<u8>)| match Tunn::parse_incoming_packet(&sent) {
+                Ok(Packet::HandshakeResponse(_)) => 1,
+                Ok(Packet::PacketCookieReply(_)) => 2,
+                _ => 0,
+            };
+            sent.into_iter().map(kind).collect()
+        };
+        for seed in 1..=2 * GUEST_HANDSHAKES as u8 {
+            let from = SocketAddr::new(awaited.ip(), 5000 + u16::from(seed));
+            net.knock(seed, flooded, from);
+        }
+        let flood = answers(&mut net);
+        assert!(flood.contains(&1) && flood.contains(&2));
+        net.knock(100, first, SocketAddr::new(awaited.ip(), 6000));
+        assert_eq!(answers(&mut net), [1]);
+        let mut seats = net.nodes[0].core.guests.iter().flatten();
+        let seat = seats.find(|seat| seat.from.port() == 6000).unwrap();
+        assert_eq!(seat.token, token);
+    }
+
+    #[test]
+    fn requests_declines_caps_and_knock_backs_count_per_network() {
+        let mut net = Net::new(&[true, true]);
+        net.nodes[0].approving = false;
+        let (first, second) = (net.id(0), net.create(0));
+        net.join(1, 0);
+        net.tick(2);
+        net.decide_in(0, &first, 1, false);
+        net.tick(2);
+        assert!(net.events(1).contains(&Event::Refused(Refusal::Declined)));
+        assert_eq!(net.nodes[0].core.hosting[0].declined, [net.key(1)]);
+        net.join_to(1, 0, &second);
+        net.tick(2);
+        assert!(net.nodes[1].core.joining());
+        assert_eq!(asking(&net, 0, &second), [net.key(1)]);
+        for seed in 1..=REQUESTS as u8 + 2 {
+            net.ask(seed);
+        }
+        assert_eq!(asking(&net, 0, &first).len(), REQUESTS);
+        assert_eq!(asking(&net, 0, &second), [net.key(1)]);
+        net.decide_in(0, &second, 1, true);
+        net.accept(0, vec!["198.51.100.10:4000".parse().unwrap()]);
+        let punched = |net: &Net, network: &Key| {
+            let mut punches = net.nodes[0].core.punches.iter();
+            punches.any(|punch| punch.network == *network)
+        };
+        assert!(punched(&net, &first) && punched(&net, &second));
+        net.renew(0);
+        assert!(asking(&net, 0, &first).is_empty());
+        assert!(net.nodes[0].core.hosting[0].declined.is_empty());
+        assert!(!punched(&net, &first) && punched(&net, &second));
+        assert_eq!(net.nodes[0].core.accepted(&second).len(), 1);
+    }
+
+    #[test]
+    fn renewing_locking_and_removing_stay_inside_their_network() {
+        let mut net = Net::network(3);
+        let (first, second, guest) = (net.id(0), net.create(0), net.key(1));
+        net.join_to(1, 0, &second);
+        net.tick(5);
+        let state = |net: &Net| {
+            let list = net.list(0, &second).unwrap().clone();
+            (*net.nodes[0].core.invite(&second).unwrap(), list)
+        };
+        let (before, code) = (state(&net), net.code(0));
+        net.renew(0);
+        assert_ne!(net.code(0), code);
+        net.act(0, |core, now, out| {
+            core.lock(&first, true, now, out);
+        });
+        assert!(net.list(0, &first).unwrap().locked());
+        net.act(0, |core, now, out| core.remove(&first, &guest, now, out));
+        net.tick(5);
+        assert_eq!(state(&net), before);
+        assert_eq!(net.listed(0, &first), [name(0), name(2)]);
+        assert_eq!(net.listed(1, &second), [name(0), name(1)]);
+        assert!(net.list(1, &first).is_none());
+        assert_eq!(net.link(0, 1), Link::Direct);
+        net.nodes[0].approving = false;
+        net.join_to(2, 0, &second);
+        net.tick(3);
+        let newcomer = net.key(2);
+        net.act(0, |core, now, out| core.remove(&first, &newcomer, now, out));
+        assert_eq!(asking(&net, 0, &second), [newcomer]);
+    }
+
+    #[test]
+    fn a_name_and_a_leave_reach_the_right_lists_of_a_host_with_two_networks() {
+        let mut net = Net::network(2);
+        let (first, second, host) = (net.id(0), net.create(0), net.key(0));
+        net.join_to(1, 0, &second);
+        net.tick(5);
+        net.events(0);
+        net.act(1, |core, now, out| core.rename("Renamed", now, out));
+        let events = net.events(0).into_iter();
+        let renamed: Vec<Event> = events
+            .filter(|event| matches!(event, Event::Roster(_)))
+            .collect();
+        assert_eq!(renamed, [Event::Roster(first), Event::Roster(second)]);
+        net.act(1, |core, now, out| {
+            assert_eq!(core.leave(&first, now, out), Some(host));
+        });
+        assert_eq!(net.listed(0, &first), [name(0)]);
+        assert_eq!(net.listed(0, &second), [name(0), "Renamed".to_owned()]);
+    }
+
+    #[test]
+    fn the_host_renames_itself_in_every_own_list_and_a_guest_names_each_host_once() {
+        let mut net = Net::network(2);
+        let (first, second) = (net.id(0), net.create(0));
+        net.join_to(1, 0, &second);
+        net.tick(5);
+        net.act(0, |core, now, out| core.rename("Boss", now, out));
+        for network in [first, second] {
+            assert_eq!(net.listed(1, &network), ["Boss".to_owned(), name(1)]);
+        }
+        let sealed = message::build(&Message::Name("Renamed"), LAST, LAST).len() + TUNNEL_OVERHEAD;
+        let now = net.now;
+        let node = &mut net.nodes[1];
+        node.core.rename("Renamed", now, &mut node.out);
+        let mut named = 0;
+        net.deliver(|sender, receiver, datagram| {
+            named += usize::from((sender, receiver) == (1, 0) && datagram.len() == sealed);
+            false
+        });
+        assert_eq!(named, 1);
+        for network in [first, second] {
+            let names = ["Boss".to_owned(), "Renamed".to_owned()];
+            assert_eq!(net.listed(0, &network), names);
+        }
+    }
+
+    #[test]
+    fn deleting_a_network_declines_its_requests_and_kills_its_code() {
+        let mut net = Net::new(&[true, false, true, true]);
+        net.nodes[0].approving = false;
+        let (first, second) = (net.id(0), net.create(0));
+        let (token, boot) = {
+            let entry = &net.nodes[0].core.hosting[0];
+            (entry.token, entry.boot_public)
+        };
+        net.join(1, 0);
+        net.join(2, 0);
+        net.join_to(3, 0, &second);
+        net.tick(1);
+        net.decide(0, 1, true);
+        net.tick(2);
+        let joining = net.nodes[1].core.joining.as_ref().unwrap();
+        assert_eq!(joining.from, Some(net.nodes[0].public));
+        let guests = [1, 2].map(|node| net.nodes[node].core.joining.as_ref().unwrap().guest);
+        net.delete(0, &first);
+        let events = &net.nodes[0].events;
+        for guest in guests {
+            let declined = Event::Reply(guest, Verdict::Refused(Refusal::Declined));
+            assert!(events.contains(&declined));
+        }
+        net.tick(2);
+        for node in [1, 2] {
+            assert!(
+                net.events(node)
+                    .contains(&Event::Refused(Refusal::Declined))
+            );
+            assert!(!net.nodes[node].core.joining());
+        }
+        net.decide_in(0, &second, 3, true);
+        net.nodes[0].out.sent.clear();
+        let awaited = SocketAddr::new(net.nodes[3].public.ip(), 7000);
+        net.knock(9, boot, awaited);
+        assert!(net.nodes[0].out.sent.is_empty());
+        let node = &mut net.nodes[0];
+        node.events.extend(node.core.events());
+        let identity = Identity::new(&secret()).unwrap();
+        let said = transcript(&[9; 32], boot.as_bytes());
+        for stale in [token, [5; 32]] {
+            let letter = Letter {
+                guest: [9; 32],
+                key: identity.key(),
+                proof: identity.sign(&said),
+                name: name(9),
+                addresses: Vec::new(),
+                created: 0,
+            };
+            let now = net.now;
+            net.nodes[0].core.ask(&stale, letter, now);
+            assert!(net.nodes[0].core.events().is_empty());
+        }
+        net.tick(5);
+        assert_eq!(net.listed(0, &second), [name(0), name(3)]);
+        assert!(net.nodes[0].core.applicants(&first).is_empty());
+    }
+
+    #[test]
+    fn a_member_away_during_a_delete_learns_it_on_return() {
+        for (shared, restarted) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut net = Net::new(&[true, true]);
+            let first = net.id(0);
+            net.join(1, 0);
+            net.tick(5);
+            let second = net.create(0);
+            if shared {
+                net.join_to(1, 0, &second);
+                net.tick(5);
+            }
+            net.cut = vec![(0, 1), (1, 0)];
+            net.tick(PATH_SILENCE.as_secs() + 2);
+            net.delete(0, &first);
+            if restarted {
+                net.restart(0);
+            }
+            net.tick(5);
+            let context = format!("shared {shared}, restarted {restarted}");
+            assert!(net.list(1, &first).is_some(), "{context}");
+            net.events(1);
+            net.cut.clear();
+            net.tick(40);
+            assert!(net.list(1, &first).is_none(), "{context}");
+            assert!(net.events(1).contains(&Event::Removed(first)), "{context}");
+            assert_eq!(net.list(1, &second).is_some(), shared, "{context}");
+        }
+    }
+
+    #[test]
+    fn a_member_behind_a_relay_learns_of_a_delete() {
+        let mut net = Net::network(3);
+        net.cut = vec![(0, 2), (2, 0)];
+        net.tick(PATH_SILENCE.as_secs() + 6);
+        assert_eq!(net.link(0, 2), Link::Relayed);
+        let network = net.id(0);
+        net.delete(0, &network);
+        net.tick(5);
+        assert!(net.list(2, &network).is_none());
+        assert!(net.events(2).contains(&Event::Removed(network)));
+    }
+
+    #[test]
+    fn only_buried_lists_tell_and_none_counts_or_shows() {
+        let mut net = Net::network(2);
+        let first = net.id(0);
+        let token = net.nodes[0].core.hosting[0].token;
+        assert!(net.delete(0, &first).is_some_and(|list| list.marked()));
+        let core = &net.nodes[0].core;
+        assert!(core.rosters().is_empty() && !core.tokens().contains(&token));
+        net.act(0, |core, now, out| {
+            assert_eq!(core.leave(&first, now, out), None)
+        });
+        let public = net.nodes[0].core.public;
+        let from: SocketAddr = "198.51.100.9:4000".parse().unwrap();
+        net.nodes[0].out.sent.clear();
+        net.knock(9, public, from);
+        let mut seats = net.nodes[0].core.guests.iter().flatten();
+        assert!(seats.all(|seat| seat.from != from));
+        assert!(net.nodes[0].out.sent.is_empty());
+    }
+
+    #[test]
+    fn a_member_marked_in_a_live_list_learns_the_last_of_eight_deletes_on_return() {
+        let mut net = Net::new(&[true, true]);
+        let first = net.id(0);
+        net.join(1, 0);
+        net.tick(15);
+        net.act(1, |core, now, out| {
+            assert!(core.leave(&first, now, out).is_some());
+        });
+        net.tick(2);
+        let mut nights = Vec::new();
+        for night in 0..BURIED {
+            let network = net.create(0);
+            net.join_to(1, 0, &network);
+            net.tick(5);
+            if night + 1 == BURIED {
+                net.cut = vec![(0, 1), (1, 0)];
+                net.tick(PATH_SILENCE.as_secs() + 2);
+            }
+            net.delete(0, &network);
+            net.tick(5);
+            nights.push(network);
+        }
+        let last = nights.pop().unwrap();
+        assert!(nights.iter().all(|network| net.list(1, network).is_none()));
+        assert!(net.list(1, &last).is_some());
+        net.cut.clear();
+        net.tick(2 * GUEST_LIFE.as_secs());
+        assert!(net.list(1, &last).is_none());
+    }
+
+    #[test]
+    fn a_player_without_a_network_of_its_own_joins_plays_renames_and_leaves() {
+        let mut net = Net::new(&[true, true]);
+        net.strip(1);
+        net.tick(2 * DIGEST_BEATS);
+        let stranger = Identity::new(&secret()).unwrap().key();
+        net.act(1, |core, now, out| {
+            core.renew(&stranger);
+            core.decide(&stranger, &stranger, true, now);
+            core.remove(&stranger, &stranger, now, out);
+            core.lock(&stranger, true, now, out);
+            assert!(core.delete(&stranger, now, out).is_none());
+            assert!(core.leave(&stranger, now, out).is_none());
+            assert!(core.applicants(&stranger).is_empty() && core.accepted(&stranger).is_empty());
+            assert!(core.invite(&stranger).is_none() && core.tokens().is_empty());
+        });
+        net.join(1, 0);
+        net.tick(7);
+        assert_eq!(net.names(1, 0), [name(0), name(1)]);
+        assert_eq!(net.link(1, 0), Link::Direct);
+        let there = net.send(1, net.address(0), (MATCH, MATCH), b"there");
+        assert_eq!(net.frames(0)[0][ETHERNET..], there);
+        net.act(1, |core, now, out| core.rename("Renamed", now, out));
+        assert!(net.named(0, 0, "Renamed"));
+        let other = Identity::new(&secret()).unwrap();
+        let foreign = Roster::found(&other, net.key(0), &name(0), 9).unwrap();
+        let guest = net.key(1);
+        net.events(1);
+        net.act(0, |core, _, out| {
+            let slot = core.place(&guest).unwrap();
+            core.tell(slot, &Message::Leave(stranger), out);
+            core.tell(slot, &Message::Digest(stranger, [0; 32]), out);
+            core.tell(slot, &Message::Name("Other"), out);
+            core.tell(slot, &Message::List(foreign.bytes()), out);
+        });
+        let listed = |event: &Event| matches!(event, Event::Roster(_) | Event::Removed(_));
+        assert!(!net.events(1).iter().any(listed));
+        assert_eq!(net.nodes[1].core.rosters().len(), 1);
+        let network = net.id(0);
+        net.act(1, |core, now, out| {
+            assert!(core.leave(&network, now, out).is_some())
+        });
+        net.tick(DIGEST_BEATS);
+        assert!(net.nodes[1].core.rosters().is_empty());
+        assert_eq!(net.names(0, 0), [name(0)]);
+    }
+
+    #[test]
+    fn creating_a_network_gives_it_a_code() {
+        let mut net = Net::new(&[true]);
+        net.strip(0);
+        assert!(net.events(0).is_empty());
+        let network = net.create(0);
+        assert_eq!(
+            net.events(0),
+            [Event::Chain(network), Event::Roster(network)]
+        );
+        let list = net.list(0, &network).unwrap();
+        assert_eq!(list.host(), net.key(0));
+        let core = &net.nodes[0].core;
+        assert!(core.invite(&network).is_some());
+        assert_eq!(core.tokens(), [core.hosting[0].token]);
+        net.act(0, |core, now, out| {
+            assert_eq!(core.leave(&network, now, out), None)
+        });
+        assert!(net.list(0, &network).is_some());
+    }
+
+    #[test]
+    fn a_member_or_an_accepted_applicant_of_one_network_still_asks_for_another() {
+        let mut net = Net::new(&[true, true, true]);
+        net.join(1, 0);
+        net.tick(5);
+        net.nodes[0].approving = false;
+        let (first, second) = (net.id(0), net.create(0));
+        net.join_to(1, 0, &second);
+        net.tick(3);
+        assert_eq!(asking(&net, 0, &second), [net.key(1)]);
+        assert_eq!(net.listed(0, &second), [name(0)]);
+        assert!(net.nodes[1].core.joining());
+        net.join_to(2, 0, &second);
+        net.tick(2);
+        net.join(2, 0);
+        net.tick(2);
+        net.decide_in(0, &first, 2, true);
+        let secret = *net.nodes[0].core.invite(&second).unwrap();
+        let now = net.now;
+        net.nodes[2].core.join(&secret, 9, now);
+        let guest = net.nodes[2].core.joining.as_ref().unwrap().guest;
+        let host = net.nodes[0].public;
+        net.nodes[2].core.approach(guest, &[host]);
+        net.tick(5);
+        assert!(net.nodes[2].core.joining());
+        assert_eq!(net.listed(0, &second), [name(0)]);
+        assert!(asking(&net, 0, &second).contains(&net.key(2)));
+        let core = &net.nodes[0].core;
+        let mut seats = core.guests.iter().flatten();
+        let seat = seats.find(|seat| seat.public == guest).unwrap();
+        assert_eq!(seat.token, core.hosting[1].token);
+    }
+}
