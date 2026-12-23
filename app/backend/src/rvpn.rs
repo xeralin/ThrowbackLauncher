@@ -8,11 +8,6 @@ use crate::env::Paths;
 
 pub use host::{Session, ensure_wine, preflight, uninstall};
 
-pub struct Reporter {
-    pub update: Box<dyn Fn(&str) + Send + Sync>,
-    pub fail: Box<dyn Fn(&str) + Send + Sync>,
-}
-
 const INSTALLER_LIMIT: u64 = 100 << 20;
 
 static INSTALLER_MARK: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
@@ -68,6 +63,7 @@ pub fn service_version(paths: &Paths) -> String {
 mod host {
     use std::collections::HashMap;
     use std::ffi::{CString, OsStr, OsString};
+    use std::fmt::Display;
     use std::fs::{self, File, OpenOptions};
     use std::io::{self, BufReader, Read, Write};
     use std::net::Ipv6Addr;
@@ -85,7 +81,6 @@ mod host {
     use regex::Regex;
     use tar::Archive;
 
-    use super::Reporter;
     use super::{SERVICE_VER, app_dir, is_installed, prefix, read_utf16, service_log};
     use crate::env::{Paths, copy_with_times, remove_if_present};
     use crate::github::{CancelledError, download_error, fetch_to, github_asset};
@@ -640,7 +635,7 @@ mod host {
             .write_all(raw)
     }
 
-    fn setup_failed(error: io::Error) -> anyhow::Error {
+    fn setup_failed(error: impl Display) -> anyhow::Error {
         anyhow!(log::fail("Radmin VPN setup failed", error))
     }
 
@@ -737,11 +732,7 @@ mod host {
         Ok(())
     }
 
-    pub fn ensure_wine(
-        paths: &Paths,
-        reporter: &Reporter,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<()> {
+    pub fn ensure_wine(paths: &Paths, cancelled: &dyn Fn() -> bool) -> Result<()> {
         let wine = paths.wine_dir().join("bin").join("wine");
         let pinned = format!("wine-{WINE_TAG}");
         if let Ok(output) = Command::new(wine).arg("--version").output()
@@ -752,7 +743,6 @@ mod host {
         {
             return Ok(());
         }
-        (reporter.update)("Fetching Wine");
         let archive = paths.bin_dir().join("_wine.tar.xz");
         let tmp_dir = paths.bin_dir().join(".wine.tmp");
         let outcome = fetch_wine(paths, &archive, &tmp_dir, cancelled)
@@ -928,18 +918,18 @@ mod host {
     }
 
     fn guarded(
-        reporter: &Reporter,
+        fail: &dyn Fn(&str),
         steps: impl FnOnce() -> Result<()>,
         teardown: impl FnMut(),
     ) -> Result<()> {
         let _teardown = Teardown(teardown);
-        report(steps(), reporter)
+        report(steps(), fail)
     }
 
-    fn report(outcome: Result<()>, reporter: &Reporter) -> Result<()> {
+    fn report(outcome: Result<()>, fail: &dyn Fn(&str)) -> Result<()> {
         match outcome {
             Err(error) if !error.is::<CancelledError>() => {
-                (reporter.fail)(&error.to_string());
+                fail(&error.to_string());
                 Ok(())
             }
             outcome => outcome,
@@ -977,13 +967,13 @@ mod host {
         pub fn run(
             &self,
             installer: Option<&Path>,
-            reporter: &Reporter,
+            fail: &dyn Fn(&str),
             on_running: &dyn Fn(),
         ) -> Result<()> {
             thread::scope(|scope| {
                 guarded(
-                    reporter,
-                    || self.sequence(scope, installer, reporter, on_running),
+                    fail,
+                    || self.sequence(scope, installer, on_running),
                     || self.teardown(),
                 )
             })
@@ -999,29 +989,24 @@ mod host {
             &'scope self,
             scope: &'scope Scope<'scope, '_>,
             installer: Option<&Path>,
-            reporter: &Reporter,
             on_running: &dyn Fn(),
         ) -> Result<()> {
             kill_helpers(&self.env).map_err(setup_failed)?;
-            self.ensure_installed(installer, reporter)?;
+            self.ensure_installed(installer)?;
             if self.cancel.is_set() {
                 return Ok(());
             }
             self.root.open().map_err(setup_failed)?;
-            self.stage_artifacts(reporter)?;
+            self.stage().map_err(setup_failed)?;
             let mac = load_mac(&mac_file(&self.paths), Path::new(MAC_RAW))?;
-            if !self.create_device(
-                &mac,
-                Path::new(&format!("/sys/class/net/{TAP}/ifindex")),
-                reporter,
-            )? {
+            if !self.create_device(&mac, Path::new(&format!("/sys/class/net/{TAP}/ifindex")))? {
                 return Ok(());
             }
-            self.start_bridge(reporter)?;
-            self.configure_registry(reporter, &mac)?;
+            self.start_bridge()?;
+            self.reg_import(&adapter_entries(&mac))?;
+            wineserver_stop(&self.env);
             self.start_relay(scope).map_err(setup_failed)?;
-            let vpn_ip = self.start_service(reporter)?;
-            (reporter.update)("Configuring routes");
+            let vpn_ip = self.start_service()?;
             self.configure_routes(&vpn_ip)
                 .map_err(|error| anyhow!(log::fail("Routing failed", error)))?;
             self.launch_gui()?;
@@ -1037,14 +1022,13 @@ mod host {
             Ok(boot)
         }
 
-        fn ensure_installed(&self, installer: Option<&Path>, reporter: &Reporter) -> Result<()> {
+        fn ensure_installed(&self, installer: Option<&Path>) -> Result<()> {
             if is_installed(&self.paths) {
                 return Ok(());
             }
             let Some(installer) = installer.filter(|file| file.is_file()) else {
                 bail!("Radmin VPN installer not found");
             };
-            (reporter.update)("Installing");
             let boot = self
                 .init_prefix()
                 .map_err(|error| anyhow!(log::fail("Radmin VPN install failed", error)))?;
@@ -1121,18 +1105,12 @@ mod host {
             self.scrub_ndis()
         }
 
-        fn stage_artifacts(&self, reporter: &Reporter) -> Result<()> {
-            (reporter.update)("Installing components");
-            self.stage().map_err(setup_failed)
-        }
-
-        fn create_device(&self, mac: &str, ifindex: &Path, reporter: &Reporter) -> Result<bool> {
-            (reporter.update)("Creating network device");
+        fn create_device(&self, mac: &str, ifindex: &Path) -> Result<bool> {
             let device = self.net_bringup(mac, ifindex);
             if self.cancel.is_set() {
                 return Ok(false);
             }
-            device.map_err(|error| anyhow!(log::fail("Network setup failed", error)))?;
+            device.map_err(setup_failed)?;
             Ok(true)
         }
 
@@ -1159,8 +1137,7 @@ mod host {
             Err("could not create the network device".to_string())
         }
 
-        fn start_bridge(&self, reporter: &Reporter) -> Result<()> {
-            (reporter.update)("Preparing network bridge");
+        fn start_bridge(&self) -> Result<()> {
             for fifo in FIFOS {
                 rm(fifo);
             }
@@ -1186,13 +1163,6 @@ mod host {
             bail!(log::fail("Network bridge failed to start", "fifo timeout"))
         }
 
-        fn configure_registry(&self, reporter: &Reporter, mac: &str) -> Result<()> {
-            (reporter.update)("Configuring adapter");
-            self.reg_import(&adapter_entries(mac))?;
-            wineserver_stop(&self.env);
-            Ok(())
-        }
-
         fn start_relay<'scope>(&'scope self, scope: &'scope Scope<'scope, '_>) -> io::Result<()> {
             rm(CMD_FILE);
             rm(CMD_PROC);
@@ -1214,8 +1184,7 @@ mod host {
             }
         }
 
-        fn start_service(&self, reporter: &Reporter) -> Result<String> {
-            (reporter.update)("Running daemon");
+        fn start_service(&self) -> Result<String> {
             let log_file = service_log(&self.paths);
             rm(&log_file);
             let env = service_env(&self.env, &self.paths.rvpn_bin_dir().join("net_shim.so"));
@@ -1483,16 +1452,11 @@ exec sleep 600"#;
             Paths::new(root.join("asset"), root.join("data"))
         }
 
-        fn recorder() -> (Reporter, Arc<Mutex<Vec<String>>>) {
+        fn recorder() -> (impl Fn(&str), Arc<Mutex<Vec<String>>>) {
             let seen = Arc::new(Mutex::new(Vec::new()));
-            let (updates, fails) = (seen.clone(), seen.clone());
-            let reporter = Reporter {
-                update: Box::new(move |text| {
-                    updates.lock().unwrap().push(format!("update {text}"))
-                }),
-                fail: Box::new(move |text| fails.lock().unwrap().push(format!("fail {text}"))),
-            };
-            (reporter, seen)
+            let fails = seen.clone();
+            let fail = move |text: &str| fails.lock().unwrap().push(format!("fail {text}"));
+            (fail, seen)
         }
 
         fn utf16(text: &str) -> Vec<u8> {
@@ -2284,9 +2248,7 @@ exec sleep 600"#;
             seed_release(&paths, &serve(hex(WINE_TAR_XZ)));
             fs::create_dir_all(paths.bin_dir().join(".wine.tmp").join("stale")).unwrap();
             fs::create_dir_all(paths.wine_dir().join("broken")).unwrap();
-            let (reporter, seen) = recorder();
-            ensure_wine(&paths, &reporter, &|| false).unwrap();
-            assert_eq!(*seen.lock().unwrap(), ["update Fetching Wine"]);
+            ensure_wine(&paths, &|| false).unwrap();
             let wine = paths.wine_dir();
             assert_eq!(
                 fs::read_to_string(wine.join("bin").join("wine")).unwrap(),
@@ -2302,8 +2264,7 @@ exec sleep 600"#;
             left.sort();
             assert_eq!(left, ["api_cache.json", "wine"]);
 
-            ensure_wine(&paths, &reporter, &|| panic!("nothing to fetch")).unwrap();
-            assert_eq!(seen.lock().unwrap().len(), 1);
+            ensure_wine(&paths, &|| panic!("nothing to fetch")).unwrap();
         }
 
         #[test]
@@ -2319,9 +2280,7 @@ exec sleep 600"#;
                 fs::create_dir_all(loader.parent().unwrap()).unwrap();
                 fs::write(&loader, old).unwrap();
                 fs::set_permissions(&loader, Permissions::from_mode(mode)).unwrap();
-                let (reporter, seen) = recorder();
-                ensure_wine(&paths, &reporter, &|| false).unwrap();
-                assert_eq!(*seen.lock().unwrap(), ["update Fetching Wine"]);
+                ensure_wine(&paths, &|| false).unwrap();
                 assert_eq!(fs::read_to_string(&loader).unwrap(), WINE_SCRIPT);
             }
         }
@@ -2335,10 +2294,8 @@ exec sleep 600"#;
                 let dir = tempfile::tempdir().unwrap();
                 let paths = paths(dir.path());
                 seed_release(&paths, &serve(body));
-                let (reporter, seen) = recorder();
-                let error = ensure_wine(&paths, &reporter, &|| false).unwrap_err();
+                let error = ensure_wine(&paths, &|| false).unwrap_err();
                 assert_eq!(error.to_string(), message);
-                assert_eq!(*seen.lock().unwrap(), ["update Fetching Wine"]);
                 assert_eq!(fs::read_dir(paths.bin_dir()).unwrap().count(), 1);
             }
         }
@@ -2348,7 +2305,7 @@ exec sleep 600"#;
             let dir = tempfile::tempdir().unwrap();
             let paths = paths(dir.path());
             seed_release(&paths, &serve(hex(WINE_TAR_XZ)));
-            let error = ensure_wine(&paths, &recorder().0, &|| true).unwrap_err();
+            let error = ensure_wine(&paths, &|| true).unwrap_err();
             assert!(error.is::<CancelledError>());
             assert_eq!(fs::read_dir(paths.bin_dir()).unwrap().count(), 1);
         }
@@ -2498,17 +2455,17 @@ exec sleep 600"#;
 
         #[test]
         fn only_expected_failures_reach_the_reporter() {
-            let (reporter, seen) = recorder();
-            assert!(report(Ok(()), &reporter).is_ok());
-            assert!(report(Err(anyhow!("Network setup failed")), &reporter).is_ok());
+            let (fail, seen) = recorder();
+            assert!(report(Ok(()), &fail).is_ok());
+            assert!(report(Err(anyhow!("Radmin VPN setup failed")), &fail).is_ok());
             let missing = io::Error::from_raw_os_error(libc::ENOENT);
-            assert!(report(Err(missing.into()), &reporter).is_ok());
-            let cancelled = report(Err(CancelledError.into()), &reporter).unwrap_err();
+            assert!(report(Err(missing.into()), &fail).is_ok());
+            let cancelled = report(Err(CancelledError.into()), &fail).unwrap_err();
             assert!(cancelled.is::<CancelledError>());
             assert_eq!(
                 *seen.lock().unwrap(),
                 [
-                    "fail Network setup failed",
+                    "fail Radmin VPN setup failed",
                     "fail No such file or directory (os error 2)"
                 ]
             );
@@ -2516,19 +2473,18 @@ exec sleep 600"#;
 
         #[test]
         fn failures_are_reported_before_the_teardown() {
-            let (reporter, seen) = recorder();
+            let (fail, seen) = recorder();
             let teardown = || seen.lock().unwrap().push("teardown".to_string());
-            assert!(guarded(&reporter, || bail!("Network setup failed"), teardown).is_ok());
+            assert!(guarded(&fail, || bail!("Radmin VPN setup failed"), teardown).is_ok());
             assert_eq!(
                 *seen.lock().unwrap(),
-                ["fail Network setup failed", "teardown"]
+                ["fail Radmin VPN setup failed", "teardown"]
             );
-            assert!(guarded(&reporter, || Ok(()), teardown).is_ok());
-            let cancelled = guarded(&reporter, || Err(CancelledError.into()), teardown);
+            assert!(guarded(&fail, || Ok(()), teardown).is_ok());
+            let cancelled = guarded(&fail, || Err(CancelledError.into()), teardown);
             assert!(cancelled.unwrap_err().is::<CancelledError>());
-            let crash = std::panic::AssertUnwindSafe(|| {
-                guarded(&reporter, || panic!("unexpected"), teardown)
-            });
+            let crash =
+                std::panic::AssertUnwindSafe(|| guarded(&fail, || panic!("unexpected"), teardown));
             assert!(std::panic::catch_unwind(crash).is_err());
             assert_eq!(seen.lock().unwrap()[1..], ["teardown"; 4]);
         }
@@ -2538,19 +2494,17 @@ exec sleep 600"#;
             let dir = tempfile::tempdir().unwrap();
             let paths = paths(dir.path());
             let session = Session::new(&paths);
-            let (reporter, seen) = recorder();
             for installer in [
                 None,
                 Some(dir.path()),
                 Some(&*dir.path().join("missing.exe")),
             ] {
-                let error = session.ensure_installed(installer, &reporter).unwrap_err();
+                let error = session.ensure_installed(installer).unwrap_err();
                 assert_eq!(error.to_string(), "Radmin VPN installer not found");
             }
             fs::create_dir_all(app_dir(&paths)).unwrap();
             fs::write(app_dir(&paths).join("RvControlSvc.exe"), "MZ").unwrap();
-            session.ensure_installed(None, &reporter).unwrap();
-            assert!(seen.lock().unwrap().is_empty());
+            session.ensure_installed(None).unwrap();
             assert!(log::take_recorded().is_empty());
         }
 
@@ -2561,11 +2515,7 @@ exec sleep 600"#;
             let session = scripted(&paths, INSTALL);
             let installer = paths.data_root.join("Radmin_VPN_2.1.exe");
             fs::write(&installer, "MZ").unwrap();
-            let (reporter, seen) = recorder();
-            session
-                .ensure_installed(Some(&installer), &reporter)
-                .unwrap();
-            assert_eq!(*seen.lock().unwrap(), ["update Installing"]);
+            session.ensure_installed(Some(&installer)).unwrap();
             assert_eq!(log::take_recorded(), ["wineboot failed - boot trouble"]);
             assert_eq!(
                 calls(&paths),
@@ -2604,10 +2554,7 @@ exec sleep 600"#;
             let session = scripted(&paths, "echo ' boot crash ' >&2\nexit 11");
             let installer = paths.data_root.join("Radmin_VPN_2.1.exe");
             fs::write(&installer, "MZ").unwrap();
-            let (reporter, _seen) = recorder();
-            let error = session
-                .ensure_installed(Some(&installer), &reporter)
-                .unwrap_err();
+            let error = session.ensure_installed(Some(&installer)).unwrap_err();
             assert_eq!(error.to_string(), "Radmin VPN install failed");
             assert_eq!(log::take_recorded(), ["wineboot failed - boot crash"]);
             assert_eq!(
@@ -2624,7 +2571,6 @@ exec sleep 600"#;
             let installer = paths.data_root.join("setup.exe");
             fs::write(&installer, "MZ").unwrap();
             let pid_file = prefix(&paths).join("installer.pid");
-            let (reporter, seen) = recorder();
             thread::scope(|scope| {
                 scope.spawn(|| {
                     for _ in 0..2000 {
@@ -2635,14 +2581,11 @@ exec sleep 600"#;
                     }
                     session.stop();
                 });
-                session
-                    .ensure_installed(Some(&installer), &reporter)
-                    .unwrap();
+                session.ensure_installed(Some(&installer)).unwrap();
             });
             let pid = fs::read_to_string(&pid_file).unwrap();
             let pid: libc::pid_t = pid.trim().parse().unwrap();
             assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-            assert_eq!(*seen.lock().unwrap(), ["update Installing"]);
             assert!(log::take_recorded().is_empty());
             assert_eq!(
                 calls(&paths)[4..],
@@ -2748,10 +2691,8 @@ exec sleep 600"#;
                 if stopped {
                     session.stop();
                 }
-                let (reporter, seen) = recorder();
-                let outcome = session.start_service(&reporter);
+                let outcome = session.start_service();
                 session.service.stop();
-                assert_eq!(*seen.lock().unwrap(), ["update Running daemon"]);
                 (outcome, log::take_recorded(), calls(&paths))
             };
 
@@ -2796,8 +2737,7 @@ exec sleep 600"#;
                 &paths,
                 r#"printf '%s|%s\n' "$LIBGL_ALWAYS_SOFTWARE" "$GALLIUM_DRIVER" >> "$calls""#,
             );
-            let (reporter, seen) = recorder();
-            let error = session.start_service(&reporter).unwrap_err();
+            let error = session.start_service().unwrap_err();
             assert_eq!(error.to_string(), "Radmin VPN daemon failed to start");
             let error = session.launch_gui().unwrap_err();
             assert_eq!(error.to_string(), "Radmin VPN GUI failed to start");
@@ -2822,7 +2762,6 @@ exec sleep 600"#;
                     "1|llvmpipe",
                 ]
             );
-            assert_eq!(*seen.lock().unwrap(), ["update Running daemon"]);
         }
 
         #[test]
@@ -2851,10 +2790,8 @@ exec sleep 600"#;
             fs::create_dir_all(users.join("steamuser")).unwrap();
             symlink(dir.path(), users.join("steamuser").join("Desktop")).unwrap();
             let session = Session::new(&paths);
-            let (reporter, seen) = recorder();
 
-            let error = session.stage_artifacts(&reporter).unwrap_err();
-            assert_eq!(error.to_string(), "Radmin VPN setup failed");
+            assert!(session.stage().is_err());
 
             let mut data = vec![0u8; QT_NAME_SITE + 32];
             data[QT_NAME_SITE..QT_NAME_SITE + 11].copy_from_slice(&QT_NAME_READ);
@@ -2863,9 +2800,8 @@ exec sleep 600"#;
             let windows = windows_dir(&paths);
             fs::create_dir_all(windows.join("system32")).unwrap();
             fs::write(windows.join("system32").join("netsh.exe"), "wine builtin").unwrap();
-            session.stage_artifacts(&reporter).unwrap();
-            session.stage_artifacts(&reporter).unwrap();
-            assert_eq!(*seen.lock().unwrap(), ["update Installing components"; 3]);
+            session.stage().unwrap();
+            session.stage().unwrap();
             for (staged, name) in [
                 (drivers_dir(&paths).join("rvpnnetmp.sys"), "rvpnnetmp.sys"),
                 (app.join("adapter_hook.dll"), "adapter_hook.dll"),
@@ -2935,7 +2871,6 @@ exec sleep 600"#;
             let index = dir.path().join("ifindex");
             let received = dir.path().join("received");
             let sink = format!("exec cat > '{}'", received.display());
-            let (reporter, seen) = recorder();
 
             let session = Session::new(&paths(dir.path()));
             session
@@ -2946,7 +2881,7 @@ exec sleep 600"#;
             let created = Event::default();
             thread::scope(|scope| {
                 let wait = scope.spawn(|| {
-                    let device = session.create_device(MAC, &index, &reporter);
+                    let device = session.create_device(MAC, &index);
                     created.set();
                     device
                 });
@@ -2975,7 +2910,7 @@ exec sleep 600"#;
                     thread::sleep(Duration::from_millis(100));
                     session.stop();
                 });
-                assert!(!session.create_device(MAC, &index, &reporter).unwrap());
+                assert!(!session.create_device(MAC, &index).unwrap());
             });
             session.root.close();
 
@@ -2984,19 +2919,18 @@ exec sleep 600"#;
                 .root
                 .start(Command::new("sh").args(["-c", "read line"]))
                 .unwrap();
-            let error = session.create_device(MAC, &index, &reporter).unwrap_err();
-            assert_eq!(error.to_string(), "Network setup failed");
+            let error = session.create_device(MAC, &index).unwrap_err();
+            assert_eq!(error.to_string(), "Radmin VPN setup failed");
             assert_eq!(
                 log::take_recorded(),
-                ["Network setup failed - authorization was declined"]
+                ["Radmin VPN setup failed - authorization was declined"]
             );
             session.root.close();
 
             let session = Session::new(&paths(dir.path()));
             session.stop();
-            assert!(!session.create_device(MAC, &index, &reporter).unwrap());
+            assert!(!session.create_device(MAC, &index).unwrap());
             assert!(log::take_recorded().is_empty());
-            assert_eq!(*seen.lock().unwrap(), ["update Creating network device"; 4]);
         }
 
         #[test]
@@ -3074,7 +3008,6 @@ mod host {
 
     use anyhow::Result;
 
-    use super::Reporter;
     use crate::env::Paths;
 
     pub struct Session;
@@ -3087,7 +3020,7 @@ mod host {
         pub fn run(
             &self,
             _installer: Option<&Path>,
-            _reporter: &Reporter,
+            _fail: &dyn Fn(&str),
             _on_running: &dyn Fn(),
         ) -> Result<()> {
             unsupported()
@@ -3104,11 +3037,7 @@ mod host {
         unsupported()
     }
 
-    pub fn ensure_wine(
-        _paths: &Paths,
-        _reporter: &Reporter,
-        _cancelled: &dyn Fn() -> bool,
-    ) -> Result<()> {
+    pub fn ensure_wine(_paths: &Paths, _cancelled: &dyn Fn() -> bool) -> Result<()> {
         unsupported()
     }
 

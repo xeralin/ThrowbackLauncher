@@ -21,8 +21,8 @@ use crate::ui::hint::hint;
 use crate::ui::icon::{BOOKMARK, BOOKMARK_FILLED, FOLDER, REMOVE, icon};
 use crate::ui::input::FIELD_PAD;
 use crate::ui::kit::{
-    chip, disable, field, label, list_row, note, note_external, note_link, row, save_check, tip,
-    truncate, version_chip,
+    STATUS_ICON, chip, disable, field, label, list_row, note, note_external, note_link, ring, row,
+    save_check, tip, truncate, version_chip,
 };
 use crate::ui::modal::{Modal, picker_row};
 use crate::ui::motion::{self, FAST};
@@ -208,9 +208,9 @@ impl General {
         window: &mut Window,
         cx: &mut Context<SettingsPage>,
     ) -> Div {
-        let (state, installed, step) = {
+        let (state, installed) = {
             let rvpn = &launcher.read(cx).rvpn;
-            (rvpn.state(), rvpn.installed(), rvpn.step())
+            (rvpn.state(), rvpn.installed())
         };
         let (running, building) = (state == State::Running, state == State::Building);
         if !installed && !running && !building {
@@ -232,8 +232,8 @@ impl General {
                 .child(".");
         }
         let mut controls = div().flex().min_w_0().items_center().gap(px(12.));
-        if building && !step.is_empty() {
-            controls = controls.child(chip(step).opacity(motion::pulse(window, cx)));
+        if building {
+            controls = controls.child(ring(STATUS_ICON, window, cx));
         }
         if installed {
             let manage = secondary("rvpn-manage", "Manage", window, cx)

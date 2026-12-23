@@ -10,7 +10,7 @@ use backend::env::Paths;
 use backend::github::CancelledError;
 use backend::log;
 use backend::rvpn::{
-    Reporter, Session as WineSession, ensure_wine, is_installed, is_radmin_installer, preflight,
+    Session as WineSession, ensure_wine, is_installed, is_radmin_installer, preflight,
     service_version, uninstall,
 };
 use backend::settings::Flag;
@@ -36,7 +36,7 @@ pub enum State {
 trait Host: Send + Sync {
     fn installed(&self) -> bool;
     fn version(&self) -> String;
-    fn prepare(&self, reporter: &Reporter, cancelled: &dyn Fn() -> bool) -> Result<()>;
+    fn prepare(&self, cancelled: &dyn Fn() -> bool) -> Result<()>;
     fn session(&self) -> Arc<dyn Session>;
     fn uninstall(&self) -> Result<()>;
 }
@@ -45,7 +45,7 @@ trait Session: Send + Sync {
     fn run(
         &self,
         installer: Option<&Path>,
-        reporter: &Reporter,
+        fail: &dyn Fn(&str),
         on_running: &dyn Fn(),
     ) -> Result<()>;
     fn stop(&self);
@@ -62,9 +62,9 @@ impl Host for Wine {
         service_version(&self.0)
     }
 
-    fn prepare(&self, reporter: &Reporter, cancelled: &dyn Fn() -> bool) -> Result<()> {
+    fn prepare(&self, cancelled: &dyn Fn() -> bool) -> Result<()> {
         preflight()?;
-        ensure_wine(&self.0, reporter, cancelled)
+        ensure_wine(&self.0, cancelled)
     }
 
     fn session(&self) -> Arc<dyn Session> {
@@ -80,10 +80,10 @@ impl Session for WineSession {
     fn run(
         &self,
         installer: Option<&Path>,
-        reporter: &Reporter,
+        fail: &dyn Fn(&str),
         on_running: &dyn Fn(),
     ) -> Result<()> {
-        WineSession::run(self, installer, reporter, on_running)
+        WineSession::run(self, installer, fail, on_running)
     }
 
     fn stop(&self) {
@@ -92,7 +92,6 @@ impl Session for WineSession {
 }
 
 enum Message {
-    Step(String),
     Error(String),
     Running,
 }
@@ -108,22 +107,11 @@ pub struct Rvpn {
     state: State,
     installed: bool,
     version: SharedString,
-    step: SharedString,
     installer: Option<PathBuf>,
     job: Option<Job>,
 }
 
 impl EventEmitter<RvpnEvent> for Launcher {}
-
-fn reporting(
-    messages: &Sender<Message>,
-    wrap: fn(String) -> Message,
-) -> Box<dyn Fn(&str) + Send + Sync> {
-    let messages = messages.clone();
-    Box::new(move |text| {
-        messages.try_send(wrap(text.to_owned())).ok();
-    })
-}
 
 impl Rvpn {
     pub fn new(paths: &Paths) -> Self {
@@ -135,7 +123,6 @@ impl Rvpn {
             state: State::Idle,
             installed: host.installed(),
             version: host.version().into(),
-            step: SharedString::default(),
             installer: None,
             job: None,
             host,
@@ -152,10 +139,6 @@ impl Rvpn {
 
     pub fn version(&self) -> SharedString {
         self.version.clone()
-    }
-
-    pub fn step(&self) -> SharedString {
-        self.step.clone()
     }
 
     pub fn select_installer(&self, cx: &mut Context<Launcher>) {
@@ -194,16 +177,15 @@ impl Rvpn {
         let (host, session) = (self.host.clone(), self.host.session());
         let (worker, installer) = (session.clone(), self.installer.clone());
         let work = move |messages: Sender<Message>, cancel: &AtomicBool| {
-            let reporter = Reporter {
-                fail: reporting(&messages, Message::Error),
-                update: reporting(&messages, Message::Step),
+            let fail = |text: &str| {
+                messages.try_send(Message::Error(text.to_owned())).ok();
             };
             let cancelled = || cancel.load(Ordering::Relaxed);
-            let outcome = host.prepare(&reporter, &cancelled).and_then(|()| {
+            let outcome = host.prepare(&cancelled).and_then(|()| {
                 if cancelled() {
                     return Ok(());
                 }
-                worker.run(installer.as_deref(), &reporter, &|| {
+                worker.run(installer.as_deref(), &fail, &|| {
                     messages.try_send(Message::Running).ok();
                 })
             });
@@ -283,16 +265,11 @@ impl Rvpn {
         self.state = state;
         self.installed = self.host.installed();
         self.version = self.host.version().into();
-        self.step = SharedString::default();
         cx.notify();
     }
 
     fn apply(&mut self, message: Message, cx: &mut Context<Launcher>) {
         match message {
-            Message::Step(text) => {
-                self.step = text.into();
-                cx.notify();
-            }
             Message::Error(text) => {
                 let stopped = |job: &Job| job.cancel.load(Ordering::Relaxed);
                 if !self.job.as_ref().is_some_and(stopped) {
@@ -328,7 +305,6 @@ impl Rvpn {
                 }
                 "installed" => self.installed = value == "1",
                 "version" => self.version = value.to_owned().into(),
-                "step" => self.step = value.to_owned().into(),
                 _ => {}
             }
         }
@@ -360,7 +336,7 @@ mod tests {
     const PATIENCE: Duration = Duration::from_secs(10);
 
     enum Cue {
-        Step(&'static str),
+        Beat,
         Fail(&'static str),
         Running,
         End(Result<()>),
@@ -382,18 +358,15 @@ mod tests {
             self.0.calls.lock().unwrap().push(name.into());
         }
 
-        fn play(&self, reporter: Option<&Reporter>, on_running: Option<&dyn Fn()>) -> Result<()> {
+        fn play(&self, fail: Option<&dyn Fn(&str)>, on_running: Option<&dyn Fn()>) -> Result<()> {
             loop {
                 let Ok(cue) = self.0.cues.lock().unwrap().recv() else {
                     return Ok(());
                 };
                 let end = match cue {
-                    Cue::Step(text) => {
-                        (reporter.unwrap().update)(text);
-                        None
-                    }
+                    Cue::Beat => None,
                     Cue::Fail(text) => {
-                        (reporter.unwrap().fail)(text);
+                        fail.unwrap()(text);
                         None
                     }
                     Cue::Running => {
@@ -419,9 +392,9 @@ mod tests {
             self.0.version.lock().unwrap().to_string()
         }
 
-        fn prepare(&self, reporter: &Reporter, cancelled: &dyn Fn() -> bool) -> Result<()> {
+        fn prepare(&self, cancelled: &dyn Fn() -> bool) -> Result<()> {
             self.call("prepare");
-            let outcome = self.play(Some(reporter), None);
+            let outcome = self.play(None, None);
             if cancelled() {
                 self.call("cancelled");
             }
@@ -442,12 +415,12 @@ mod tests {
         fn run(
             &self,
             installer: Option<&Path>,
-            reporter: &Reporter,
+            fail: &dyn Fn(&str),
             on_running: &dyn Fn(),
         ) -> Result<()> {
             let installer = installer.and_then(Path::file_name);
             self.call(format!("run {installer:?}"));
-            self.play(Some(reporter), Some(on_running))
+            self.play(Some(fail), Some(on_running))
         }
 
         fn stop(&self) {
@@ -517,11 +490,10 @@ mod tests {
             cx.run_until_parked();
         }
 
-        fn shown(&self, cx: &mut TestAppContext) -> (State, bool, String, String) {
+        fn shown(&self, cx: &mut TestAppContext) -> (State, bool, String) {
             self.launcher.read_with(cx, |launcher, _| {
                 let rvpn = &launcher.rvpn;
-                let (step, version) = (rvpn.step().to_string(), rvpn.version().to_string());
-                (rvpn.state(), rvpn.installed(), step, version)
+                (rvpn.state(), rvpn.installed(), rvpn.version().to_string())
             })
         }
 
@@ -550,47 +522,33 @@ mod tests {
         Cue::End(Err(io::Error::other(text).into()))
     }
 
-    fn shown(
-        state: State,
-        installed: bool,
-        step: &str,
-        version: &str,
-    ) -> (State, bool, String, String) {
-        (state, installed, step.to_owned(), version.to_owned())
+    fn shown(state: State, installed: bool, version: &str) -> (State, bool, String) {
+        (state, installed, version.to_owned())
     }
 
     #[gpui::test]
-    fn a_run_shows_its_steps_and_returns_to_idle(cx: &mut TestAppContext) {
+    fn a_run_builds_runs_and_returns_to_idle(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let stage = Stage::new(cx, dir.path(), "", true);
-        assert_eq!(stage.shown(cx), shown(State::Idle, true, "", "2.1.4951.1"));
+        assert_eq!(stage.shown(cx), shown(State::Idle, true, "2.1.4951.1"));
 
         stage.rvpn(cx, |rvpn, cx| {
             rvpn.run(cx);
             rvpn.run(cx);
             rvpn.uninstall(cx);
         });
-        assert_eq!(stage.shown(cx).0, State::Building);
-        stage.cue(cx, Cue::Step("Fetching Wine"));
-        assert_eq!(
-            stage.shown(cx),
-            shown(State::Building, true, "Fetching Wine", "2.1.4951.1")
-        );
+        assert_eq!(stage.shown(cx), shown(State::Building, true, "2.1.4951.1"));
         stage.cue(cx, Cue::End(Ok(())));
-        stage.cue(cx, Cue::Step("Running daemon"));
-        assert_eq!(stage.shown(cx).2, "Running daemon");
+        assert_eq!(stage.shown(cx).0, State::Building);
 
         *stage.script.version.lock().unwrap() = "2.1.4951.2";
         stage.cue(cx, Cue::Running);
-        assert_eq!(
-            stage.shown(cx),
-            shown(State::Running, true, "", "2.1.4951.2")
-        );
+        assert_eq!(stage.shown(cx), shown(State::Running, true, "2.1.4951.2"));
         stage.rvpn(cx, |rvpn, cx| rvpn.run(cx));
 
         stage.cue(cx, Cue::End(Ok(())));
         stage.settle(cx);
-        assert_eq!(stage.shown(cx), shown(State::Idle, true, "", "2.1.4951.2"));
+        assert_eq!(stage.shown(cx), shown(State::Idle, true, "2.1.4951.2"));
         assert_eq!(stage.calls(), ["prepare", "run None"]);
         assert!(stage.errors().is_empty());
     }
@@ -601,8 +559,8 @@ mod tests {
         let stage = Stage::new(cx, dir.path(), "", true);
         stage.rvpn(cx, |rvpn, cx| rvpn.run(cx));
         stage.cue(cx, Cue::End(Ok(())));
-        stage.cue(cx, Cue::Fail("Network setup failed"));
-        assert_eq!(stage.errors(), ["Network setup failed"]);
+        stage.cue(cx, Cue::Fail("Radmin VPN setup failed"));
+        assert_eq!(stage.errors(), ["Radmin VPN setup failed"]);
         assert_eq!(stage.shown(cx).0, State::Building);
         stage.cue(cx, Cue::End(Ok(())));
         stage.settle(cx);
@@ -612,7 +570,7 @@ mod tests {
         stage.settle(cx);
         assert_eq!(
             stage.errors(),
-            ["Network setup failed", "iproute2 not found"]
+            ["Radmin VPN setup failed", "iproute2 not found"]
         );
         assert_eq!(stage.calls(), ["prepare", "run None", "prepare"]);
 
@@ -642,7 +600,7 @@ mod tests {
         let stage = Stage::new(cx, dir.path(), "", true);
         stage.rvpn(cx, |rvpn, _| rvpn.stop());
         stage.rvpn(cx, |rvpn, cx| rvpn.run(cx));
-        stage.cue(cx, Cue::Step("Fetching Wine"));
+        stage.cue(cx, Cue::Beat);
         stage.rvpn(cx, |rvpn, _| rvpn.stop());
         stage.cue(cx, Cue::End(Ok(())));
         stage.settle(cx);
@@ -685,10 +643,7 @@ mod tests {
         assert!(stage.calls().is_empty());
 
         pick(cx, Some(&setup));
-        assert_eq!(
-            stage.shown(cx),
-            shown(State::Building, false, "", "2.1.4951.1")
-        );
+        assert_eq!(stage.shown(cx), shown(State::Building, false, "2.1.4951.1"));
         end(cx, false);
         stage.rvpn(cx, |rvpn, cx| rvpn.run(cx));
         end(cx, false);
@@ -733,7 +688,7 @@ mod tests {
         stage.script.installed.store(false, Ordering::Relaxed);
         stage.cue(cx, Cue::End(Ok(())));
         stage.settle(cx);
-        assert_eq!(stage.shown(cx), shown(State::Idle, false, "", "2.1.4951.1"));
+        assert_eq!(stage.shown(cx), shown(State::Idle, false, "2.1.4951.1"));
         assert!(stage.errors().is_empty());
 
         stage.rvpn(cx, |rvpn, cx| rvpn.uninstall(cx));

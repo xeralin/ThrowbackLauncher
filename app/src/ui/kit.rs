@@ -23,6 +23,8 @@ pub const OVERLAY: usize = 1;
 const PREVIEW: usize = 2;
 pub const NAV_BREAKPOINT: f32 = 900.;
 pub const TOAST: usize = 3;
+pub const STATUS_ICON: f32 = 18.;
+pub const STATUS_GAP: f32 = 10.;
 const FADE_EDGE: f32 = 28.;
 const SAVE_CHECK: Duration = Duration::from_millis(1400);
 

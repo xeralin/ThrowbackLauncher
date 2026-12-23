@@ -11,24 +11,24 @@ use crate::ui::px;
 use backend::env::IS_WINDOWS;
 use backend::settings::Flag;
 use gpui::{
-    div, prelude::FluentBuilder, App, AppContext, Context, Deferred, Div, ElementId, Entity,
-    InteractiveElement, Interpolate, IntoElement, ParentElement, Render, Rgba, SharedString,
-    Stateful, StyleRefinement, Styled, Subscription, Task, Window,
+    App, AppContext, Context, Deferred, Div, ElementId, Entity, InteractiveElement, Interpolate,
+    IntoElement, ParentElement, Render, Rgba, SharedString, Stateful, StyleRefinement, Styled,
+    Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 
 use crate::modals::steps::exclusion;
-use crate::model::liberator::{Capability, Liberator};
 use crate::model::Launcher;
+use crate::model::liberator::{Capability, Liberator};
 use crate::shell;
-use crate::ui::icon::{icon, CHEVRON_RIGHT};
-use crate::ui::kit::truncate;
+use crate::ui::icon::{CHEVRON_RIGHT, icon};
+use crate::ui::kit::{STATUS_GAP, STATUS_ICON, truncate};
 use crate::ui::modal::Modal;
-use crate::ui::motion::{self, sub, EASE_IN_OUT, FAST};
-use crate::ui::prose::{inline, BODY};
+use crate::ui::motion::{self, EASE_IN_OUT, FAST, sub};
+use crate::ui::prose::{BODY, inline};
 use crate::ui::switch::switch;
 use crate::ui::tabs::{self, tabs_of};
 use crate::ui::theme::{
-    Theme, Typeface, BORDER, FONT_BODY_SEMIBOLD, SURFACE_2, TEXT, TEXT_MUTED, TEXT_UI,
+    BORDER, FONT_BODY_SEMIBOLD, SURFACE_2, TEXT, TEXT_MUTED, TEXT_UI, Theme, Typeface,
 };
 
 pub use status::loading_ring;
@@ -37,8 +37,6 @@ use support::Support;
 
 const TABS: &str = "liberator-tabs";
 const ORDER: [Tab; 3] = [Tab::Playlist, Tab::Modifications, Tab::Support];
-const STATUS: f32 = 18.;
-const STATUS_GAP: f32 = 10.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Tab {
@@ -263,7 +261,7 @@ impl Render for LiberatorPage {
             window,
             cx,
         );
-        let sign = status.map(|status| status_icon(status, STATUS, window, cx));
+        let sign = status.map(|status| status_icon(status, STATUS_ICON, window, cx));
         let trailing = div()
             .flex()
             .items_center()
