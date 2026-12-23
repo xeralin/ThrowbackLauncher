@@ -30,7 +30,10 @@ extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_void)
     match reason {
         DLL_PROCESS_ATTACH => {
             own::image(module);
-            interface::attach();
+            let args = args::read();
+            interface::attach(interface::Config {
+                event_backgrounds: args.is_some_and(|args| args.event_backgrounds),
+            });
             unsafe { CloseHandle(CreateThread(null(), 0, Some(start), null(), 0, null_mut())) };
         }
         DLL_THREAD_ATTACH => interface::thread_attach(),

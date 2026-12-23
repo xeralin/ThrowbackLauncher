@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::Win32::System::Threading::Sleep;
 
 use super::builds::{Flash, Start};
-use super::{at, context, mem, ticks};
+use super::{at, context, events, mem, ticks};
 
 const AWAY: f32 = 400_000.0;
 const PANEL_BASE: f32 = 80.0;
@@ -210,7 +210,8 @@ impl Walk {
                 .is_some_and(|index| flash().tabs_off >> index & 1 == 1);
         let off = OFF
             .iter()
-            .any(|(wanted, parent)| name.is(wanted) && above.is(parent));
+            .any(|(wanted, parent)| name.is(wanted) && above.is(parent))
+            || name.is("seasonLabelMc") && events::art();
         let list = name.is("ui_container") && above.is("pageList") && node.link(CHILD).live();
         if tile.is_none() && !tab && !off && !list {
             return;

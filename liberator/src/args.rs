@@ -8,6 +8,7 @@ use windows_sys::Win32::System::Memory::{
 
 pub struct Args {
     pub port: u16,
+    pub event_backgrounds: bool,
 }
 
 fn shared() -> Option<String> {
@@ -29,5 +30,6 @@ pub fn read() -> Option<Args> {
     let value = |name| text.split_whitespace().skip_while(|n| *n != name).nth(1);
     Some(Args {
         port: value("--runtime")?.parse().ok()?,
+        event_backgrounds: value("--event-backgrounds") == Some("1"),
     })
 }

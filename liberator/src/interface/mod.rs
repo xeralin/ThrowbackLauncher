@@ -1,6 +1,7 @@
 mod builds;
 mod cards;
 mod element;
+mod events;
 mod flash;
 mod gear;
 mod home;
@@ -12,6 +13,7 @@ mod trap;
 mod tree;
 
 use core::ffi::c_void;
+use core::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
@@ -26,9 +28,14 @@ use windows_sys::Win32::System::Threading::{
 
 use builds::{Build, LoneWolf, Pages, Start, TreeHook, BUILDS};
 
+pub struct Config {
+    pub event_backgrounds: bool,
+}
+
 pub(crate) struct Context {
     pub base: u64,
     pub build: &'static Build,
+    pub event_backgrounds: bool,
 }
 
 static CONTEXT: OnceLock<Context> = OnceLock::new();
@@ -83,19 +90,25 @@ pub(crate) fn quiet(work: impl FnOnce()) {
     let _ = catch_unwind(AssertUnwindSafe(work));
 }
 
-pub fn attach() {
+pub fn attach(config: Config) {
     let base = unsafe { GetModuleHandleW(core::ptr::null()) } as u64;
     let Some(build) =
         image_size(base).and_then(|size| BUILDS.iter().find(|build| build.image_size == size))
     else {
         return;
     };
-    let context = Context { base, build };
+    let context = Context {
+        base,
+        build,
+        event_backgrounds: config.event_backgrounds,
+    };
     if CONTEXT.set(context).is_err() {
         return;
     }
+    mem::init();
     trap::install();
     spawn(work);
+    spawn(events::run);
 }
 
 fn spawn(work: fn()) {
@@ -123,6 +136,26 @@ fn image_size(base: u64) -> Option<u32> {
 unsafe extern "system" fn worker(work: *mut c_void) -> u32 {
     quiet(core::mem::transmute::<*mut c_void, fn()>(work));
     0
+}
+
+pub(crate) struct Section {
+    pub range: Range<u64>,
+    pub flags: u32,
+}
+
+pub(crate) fn sections() -> impl Iterator<Item = Section> {
+    let base = context().base;
+    let header = base + u64::from(mem::read::<u32>(base + 0x3C).unwrap_or(0));
+    let count = u64::from(mem::read::<u16>(header + 6).unwrap_or(0));
+    let first = header + 24 + u64::from(mem::read::<u16>(header + 20).unwrap_or(0));
+    (0..count).filter_map(move |index| {
+        let section = first + 40 * index;
+        let low = base + u64::from(mem::read::<u32>(section + 12)?);
+        Some(Section {
+            range: low..low + u64::from(mem::read::<u32>(section + 8)?),
+            flags: mem::read(section + 36)?,
+        })
+    })
 }
 
 fn work() {

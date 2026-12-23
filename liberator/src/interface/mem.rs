@@ -2,17 +2,21 @@ use core::arch::global_asm;
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::ops::Range;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_GUARD_PAGE, EXCEPTION_IN_PAGE_ERROR,
 };
-use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, EXCEPTION_RECORD};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    WriteProcessMemory, CONTEXT, EXCEPTION_RECORD,
+};
 use windows_sys::Win32::System::Memory::{
     VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_PRIVATE, MEM_RELEASE, MEM_RESERVE,
     PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
 };
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcessId, GetCurrentThreadId, OpenProcess, PROCESS_VM_OPERATION, PROCESS_VM_WRITE,
+};
 
 use crate::own;
 pub use crate::own::USER_SPACE;
@@ -169,6 +173,7 @@ extern "C" {
     static interface_try_fault: u8;
 }
 
+static WRITER: AtomicIsize = AtomicIsize::new(0);
 static TRIES: [Try; 8] = [const {
     Try {
         thread: AtomicU32::new(0),
@@ -197,6 +202,17 @@ pub struct Region {
     pub committed: bool,
     pub readable: bool,
     pub heap: bool,
+}
+
+pub fn init() {
+    let writer = unsafe {
+        OpenProcess(
+            PROCESS_VM_OPERATION | PROCESS_VM_WRITE,
+            0,
+            GetCurrentProcessId(),
+        )
+    };
+    WRITER.store(writer as isize, Ordering::Relaxed);
 }
 
 pub fn read<T: Plain>(address: u64) -> Option<T> {
@@ -253,6 +269,20 @@ pub fn swap(address: u64, old: u64, new: u64) -> Option<bool> {
         0 => None,
         done => Some(done == 2),
     }
+}
+
+pub fn patch(address: u64, bytes: &[u8]) -> bool {
+    let mut written = 0;
+    let done = unsafe {
+        WriteProcessMemory(
+            WRITER.load(Ordering::Relaxed) as *mut c_void,
+            address as *const c_void,
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            &mut written,
+        )
+    };
+    done != 0 && written == bytes.len()
 }
 
 pub fn class_copy(class: u64) -> Option<u64> {

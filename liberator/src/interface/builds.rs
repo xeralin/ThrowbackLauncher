@@ -4,6 +4,7 @@ pub struct Build {
     pub flash: Option<Flash>,
     pub tree: Option<Tree>,
     pub hunt: Option<Hunt>,
+    pub events: Option<Events>,
 }
 
 pub struct Pages {
@@ -123,6 +124,52 @@ pub struct Flows {
     pub strategy: u32,
     pub lone_wolf: u32,
     pub operations: u32,
+}
+
+pub struct Events {
+    pub patches: &'static [Patch],
+    pub root: u32,
+    pub chain: u32,
+    pub holder: u32,
+    pub map: u32,
+    pub field: u32,
+    pub session: Option<Session>,
+    pub tree: bool,
+    pub gate: Option<Gate>,
+    pub backgrounds: &'static [&'static str],
+    pub playlists: &'static [&'static str],
+}
+
+pub struct Patch {
+    pub at: u32,
+    pub expect: &'static [u8],
+    pub bytes: &'static [u8],
+}
+
+pub struct Session {
+    pub next: u32,
+    pub access: u32,
+    pub inner: u32,
+    pub field: u32,
+    pub flags: u32,
+    pub expiry: u32,
+    pub ticket: u32,
+    pub accessor: Option<u32>,
+    pub online: Option<Online>,
+}
+
+pub struct Online {
+    pub service: u32,
+    pub slot: u32,
+    pub callers: &'static [u32],
+}
+
+pub struct Gate {
+    pub location: u32,
+    pub name: u32,
+    pub slot: u32,
+    pub helper: u32,
+    pub caller: u32,
 }
 
 include!("../tables/interface.rs");
