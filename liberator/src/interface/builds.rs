@@ -5,6 +5,7 @@ pub struct Build {
     pub tree: Option<Tree>,
     pub hunt: Option<Hunt>,
     pub events: Option<Events>,
+    pub watermark: Option<Watermark>,
 }
 
 pub struct Pages {
@@ -179,4 +180,15 @@ pub struct Gate {
     pub caller: u32,
 }
 
+pub struct Watermark {
+    pub hook: u32,
+    pub object: Object,
+    pub vtable: u32,
+    pub update: u32,
+}
+
+pub enum Object {
+    Pointer(u32),
+    Inline { ready: u32, offset: u32 },
+}
 include!("../tables/interface.rs");

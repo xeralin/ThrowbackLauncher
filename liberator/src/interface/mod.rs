@@ -12,6 +12,7 @@ mod step;
 mod topbar;
 mod trap;
 mod tree;
+mod watermark;
 
 use core::ffi::c_void;
 use core::ops::Range;
@@ -133,6 +134,10 @@ pub fn thread_attach() {
     trap::arm_current();
 }
 
+pub fn update_watermark() {
+    watermark::request();
+}
+
 fn image_size(base: u64) -> Option<u32> {
     let header = base + u64::from(mem::read::<u32>(base + 0x3C)?);
     mem::read(header + 0x50)
@@ -196,6 +201,9 @@ fn breakpoints(build: &Build) {
     }
     if let Some(lone_wolf) = lone_wolf {
         trap::set(3, at(lone_wolf_at(lone_wolf)));
+    }
+    if let Some(watermark) = &build.watermark {
+        trap::set(2, at(watermark.hook));
     }
     trap::arm_others();
 }
@@ -281,6 +289,14 @@ fn watch_flash(build: &'static Build) {
 
 unsafe fn reached(address: u64, context: &mut CONTEXT) -> bool {
     let build = self::context().build;
+    if let Some(watermark) = build
+        .watermark
+        .as_ref()
+        .filter(|watermark| address == at(watermark.hook))
+    {
+        watermark::frame(watermark, context);
+        return true;
+    }
     let hunt = build.hunt.as_ref();
     if let Some(lone_wolf) = hunt
         .and_then(|hunt| hunt.lone_wolf.as_ref())

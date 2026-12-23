@@ -103,6 +103,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &[],
             playlists: &["attrition"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y9S4_DX11,
@@ -149,6 +150,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["riot"],
             playlists: &["frosty", "attrition"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y9S4_DX12,
@@ -195,6 +197,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["riot"],
             playlists: &["frosty", "attrition"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y9S3_DX11,
@@ -241,6 +244,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["doktorcurse"],
             playlists: &["doktorcurse", "attrition"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y9S3_DX12,
@@ -287,6 +291,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["doktorcurse"],
             playlists: &["doktorcurse", "attrition"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y9S2,
@@ -333,6 +338,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["quarantine"],
             playlists: &["bot", "attrition"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y9S2_VULKAN,
@@ -379,6 +385,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["quarantine"],
             playlists: &["bot", "attrition"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y9S1,
@@ -425,6 +432,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["quarantine"],
             playlists: &["quarantine"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y9S1_VULKAN,
@@ -471,6 +479,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["quarantine"],
             playlists: &["quarantine"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y8S4,
@@ -517,6 +526,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["frosty"],
             playlists: &["frosty"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y8S4_VULKAN,
@@ -563,6 +573,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["frosty"],
             playlists: &["frosty"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y8S3,
@@ -615,6 +626,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["doktorcurse"],
             playlists: &["doktorcurse"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y8S3_VULKAN,
@@ -667,6 +679,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["doktorcurse"],
             playlists: &["doktorcurse"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y8S2,
@@ -719,6 +732,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["toky"],
             playlists: &["rimv2", "toky"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y8S2_VULKAN,
@@ -771,6 +785,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["toky"],
             playlists: &["rimv2", "toky"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y8S1,
@@ -823,6 +838,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["rimv2"],
             playlists: &["rimv2"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y8S1_VULKAN,
@@ -875,6 +891,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["rimv2"],
             playlists: &["rimv2"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y7S4,
@@ -927,6 +944,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["snowball"],
             playlists: &["snowball"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y7S4_VULKAN,
@@ -979,6 +997,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["snowball"],
             playlists: &["snowball"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y7S3,
@@ -1031,6 +1050,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["doktorcurse"],
             playlists: &["doktorcurse"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y7S3_VULKAN,
@@ -1083,6 +1103,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["doktorcurse"],
             playlists: &["doktorcurse"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y7S2,
@@ -1142,6 +1163,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["bot"],
             playlists: &["bot"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y7S2_VULKAN,
@@ -1201,6 +1223,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["bot"],
             playlists: &["bot"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y7S1,
@@ -1260,6 +1283,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["toky"],
             playlists: &["toky"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y7S1_VULKAN,
@@ -1319,6 +1343,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["toky"],
             playlists: &["toky"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y6S4,
@@ -1378,6 +1403,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["snowball", "stadium_bg1", "stadium_bg2", "stadium_bg3", "stadium_bg4"],
             playlists: &["snowball"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y6S4_VULKAN,
@@ -1437,6 +1463,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["snowball", "stadium_bg1", "stadium_bg2", "stadium_bg3", "stadium_bg4"],
             playlists: &["snowball"],
         }),
+        watermark: None,
     },
     Build {
         image_size: Y6S3,
@@ -1496,6 +1523,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["doktorcurse", "showdown"],
             playlists: &["showdown", "doktorcurse"],
         }),
+        watermark: Some(Watermark { hook: 0x1E13E20, object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x58494B0, update: 0x1E14220 }),
     },
     Build {
         image_size: Y6S3_VULKAN,
@@ -1555,6 +1583,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["doktorcurse", "showdown"],
             playlists: &["showdown", "doktorcurse"],
         }),
+        watermark: Some(Watermark { hook: 0x2C7460, object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x58C41A0, update: 0x2C7CA0 }),
     },
     Build {
         image_size: Y6S2,
@@ -1614,6 +1643,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["quarantine"],
             playlists: &["quarantine"],
         }),
+        watermark: Some(Watermark { hook: 0x2DEC290, object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x5359040, update: 0x2DEC650 }),
     },
     Build {
         image_size: Y6S2_VULKAN,
@@ -1673,6 +1703,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["quarantine"],
             playlists: &["quarantine"],
         }),
+        watermark: Some(Watermark { hook: 0x23875F0, object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x5631180, update: 0x23879B0 }),
     },
     Build {
         image_size: Y6S1,
@@ -1732,6 +1763,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["beret"],
             playlists: &["beret"],
         }),
+        watermark: Some(Watermark { hook: 0x7120B0, object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x5333FD0, update: 0x7125D0 }),
     },
     Build {
         image_size: Y6S1_VULKAN,
@@ -1791,6 +1823,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["beret"],
             playlists: &["beret"],
         }),
+        watermark: Some(Watermark { hook: 0x1C4C190, object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x47B8430, update: 0x1C4C4D0 }),
     },
     Build {
         image_size: Y5S4,
@@ -1850,6 +1883,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["stadium2_week1", "stadium2_week2", "stadium2_week3", "stadium2_week4", "stadium2_week5"],
             playlists: &[],
         }),
+        watermark: Some(Watermark { hook: 0x3903380, object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x5447710, update: 0x39038A0 }),
     },
     Build {
         image_size: Y5S4_VULKAN,
@@ -1909,6 +1943,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["stadium2_week1", "stadium2_week2", "stadium2_week3", "stadium2_week4", "stadium2_week5"],
             playlists: &[],
         }),
+        watermark: Some(Watermark { hook: 0x391E900, object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x5479F70, update: 0x391EE20 }),
     },
     Build {
         image_size: Y5S3,
@@ -1968,6 +2003,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["telly"],
             playlists: &["telly"],
         }),
+        watermark: Some(Watermark { hook: 0x3DA6D20, object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x545F2F0, update: 0x3DA7280 }),
     },
     Build {
         image_size: Y5S3_VULKAN,
@@ -2027,6 +2063,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["telly"],
             playlists: &["telly"],
         }),
+        watermark: Some(Watermark { hook: 0x3857CA0, object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x54871C0, update: 0x3858200 }),
     },
     Build {
         image_size: Y5S2,
@@ -2092,6 +2129,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["morpheus"],
             playlists: &[],
         }),
+        watermark: Some(Watermark { hook: 0x2A398F0, object: Object::Inline { ready: 0xA, offset: 0 }, vtable: 0x4D93390, update: 0x2A39BC0 }),
     },
     Build {
         image_size: Y5S2_VULKAN,
@@ -2157,6 +2195,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["morpheus"],
             playlists: &[],
         }),
+        watermark: Some(Watermark { hook: 0x1A08A80, object: Object::Inline { ready: 0xA, offset: 0 }, vtable: 0x4544BB0, update: 0x1A08C10 }),
     },
     Build {
         image_size: Y5S1,
@@ -2222,6 +2261,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["mafia"],
             playlists: &[],
         }),
+        watermark: Some(Watermark { hook: 0x7380E0, object: Object::Inline { ready: 0xA, offset: 0 }, vtable: 0x3919948, update: 0x7386C0 }),
     },
     Build {
         image_size: Y5S1_VULKAN,
@@ -2287,6 +2327,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["mafia"],
             playlists: &[],
         }),
+        watermark: Some(Watermark { hook: 0x738CB0, object: Object::Inline { ready: 0xA, offset: 0 }, vtable: 0x3933318, update: 0x739290 }),
     },
     Build {
         image_size: Y4S4,
@@ -2340,6 +2381,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["roadtosi2020"],
             playlists: &[],
         }),
+        watermark: Some(Watermark { hook: 0x705AB0, object: Object::Inline { ready: 0xA, offset: 0 }, vtable: 0x384B2A0, update: 0x706070 }),
     },
     Build {
         image_size: Y4S3,
@@ -2393,6 +2435,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["Floyd", "showdown", "halloween2019", "casadepapel"],
             playlists: &[],
         }),
+        watermark: Some(Watermark { hook: 0x782970, object: Object::Inline { ready: 0xA, offset: 0 }, vtable: 0x3750A98, update: 0x7831C0 }),
     },
     Build {
         image_size: Y4S2,
@@ -2446,6 +2489,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["Floyd", "showdown"],
             playlists: &[],
         }),
+        watermark: Some(Watermark { hook: 0x70C5F0, object: Object::Inline { ready: 0xA, offset: 0 }, vtable: 0x35EFF70, update: 0x70CDF0 }),
     },
     Build {
         image_size: Y4S1,
@@ -2499,6 +2543,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["Floyd"],
             playlists: &[],
         }),
+        watermark: Some(Watermark { hook: 0x706CA0, object: Object::Inline { ready: 0xA, offset: 0 }, vtable: 0x34AD540, update: 0x7074A0 }),
     },
     Build {
         image_size: Y3S4,
@@ -2552,6 +2597,7 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["Six Invitational Background"],
             playlists: &[],
         }),
+        watermark: Some(Watermark { hook: 0x77B980, object: Object::Inline { ready: 0xD, offset: 0 }, vtable: 0x35AD5B0, update: 0x77C0C0 }),
     },
     Build {
         image_size: Y3S3,
@@ -2583,6 +2629,7 @@ pub static BUILDS: &[Build] = &[
             flows: None,
         }),
         events: None,
+        watermark: Some(Watermark { hook: 0x490090, object: Object::Inline { ready: 0xD, offset: 0 }, vtable: 0x2EE01E8, update: 0x4CAD30 }),
     },
     Build {
         image_size: Y3S2,
@@ -2614,6 +2661,7 @@ pub static BUILDS: &[Build] = &[
             flows: None,
         }),
         events: None,
+        watermark: Some(Watermark { hook: 0x309470, object: Object::Pointer(0xE0), vtable: 0x2DD4BF0, update: 0x3325B0 }),
     },
     Build {
         image_size: Y3S1,
@@ -2645,6 +2693,7 @@ pub static BUILDS: &[Build] = &[
             flows: None,
         }),
         events: None,
+        watermark: Some(Watermark { hook: 0x302DC0, object: Object::Pointer(0xE0), vtable: 0x2CD08E8, update: 0x32CE00 }),
     },
     Build {
         image_size: Y2S1,
@@ -2676,6 +2725,7 @@ pub static BUILDS: &[Build] = &[
             flows: None,
         }),
         events: None,
+        watermark: None,
     },
     Build {
         image_size: Y2S4,
@@ -2707,6 +2757,7 @@ pub static BUILDS: &[Build] = &[
             flows: None,
         }),
         events: None,
+        watermark: Some(Watermark { hook: 0x479C20, object: Object::Pointer(0xE0), vtable: 0x2BFC130, update: 0x56ABB0 }),
     },
     Build {
         image_size: Y2S3,
@@ -2738,6 +2789,7 @@ pub static BUILDS: &[Build] = &[
             flows: None,
         }),
         events: None,
+        watermark: None,
     },
     Build {
         image_size: Y2S2,
@@ -2769,6 +2821,7 @@ pub static BUILDS: &[Build] = &[
             flows: None,
         }),
         events: None,
+        watermark: None,
     },
     Build {
         image_size: Y1S4,
@@ -2800,6 +2853,7 @@ pub static BUILDS: &[Build] = &[
             flows: None,
         }),
         events: None,
+        watermark: None,
     },
     Build {
         image_size: Y1S3,
@@ -2831,6 +2885,7 @@ pub static BUILDS: &[Build] = &[
             flows: None,
         }),
         events: None,
+        watermark: None,
     },
     Build {
         image_size: Y1S2,
@@ -2862,6 +2917,7 @@ pub static BUILDS: &[Build] = &[
             flows: None,
         }),
         events: None,
+        watermark: None,
     },
     Build {
         image_size: Y1S1,
@@ -2893,6 +2949,7 @@ pub static BUILDS: &[Build] = &[
             flows: None,
         }),
         events: None,
+        watermark: None,
     },
     Build {
         image_size: Y1S0,
@@ -2924,5 +2981,6 @@ pub static BUILDS: &[Build] = &[
             flows: None,
         }),
         events: None,
+        watermark: None,
     },
 ];

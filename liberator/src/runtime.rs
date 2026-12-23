@@ -7362,6 +7362,13 @@ impl Runner {
         if !self.patched {
             return;
         }
+        self.apply_mod(mod_, enabled);
+        if mod_ == "displayBuild" {
+            crate::interface::update_watermark();
+        }
+    }
+
+    fn apply_mod(&mut self, mod_: &str, enabled: bool) {
         if self.shadow_toggle(mod_, enabled) {
             return;
         }
