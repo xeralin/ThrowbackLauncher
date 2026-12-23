@@ -538,10 +538,10 @@ pub fn available(install: &Install, force: bool) -> Check {
     check(install, force)
 }
 
-pub fn installed(install: &Install) -> Vec<(Component, String)> {
+pub fn versions(install: &Install) -> Vec<(Component, Option<String>)> {
     Component::ALL
         .into_iter()
-        .filter_map(|component| Some((component, component.current(install)?)))
+        .map(|component| (component, component.current(install)))
         .collect()
 }
 
@@ -835,18 +835,17 @@ mod tests {
 
         fs::write(old.join(TL_LAUNCHER), "MZ").unwrap();
         assert_eq!(current(), None);
-        assert_eq!(
-            installed(install),
-            [(Component::Launcher, VERSION.to_owned())]
-        );
+        let loader = |install: &Install| {
+            let listed = versions(install);
+            let found = listed
+                .iter()
+                .find(|(component, _)| *component == Component::ThrowbackLoader);
+            found.and_then(|(_, version)| version.clone())
+        };
+        assert_eq!(versions(install).len(), Component::ALL.len());
+        assert_eq!(loader(install), None);
         fs::remove_dir_all(old).unwrap();
-        assert_eq!(
-            installed(install),
-            [
-                (Component::Launcher, VERSION.to_owned()),
-                (Component::ThrowbackLoader, "0.1.8".to_owned())
-            ]
-        );
+        assert_eq!(loader(install).as_deref(), Some("0.1.8"));
     }
 
     #[test]

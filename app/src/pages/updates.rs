@@ -141,7 +141,7 @@ pub struct UpdatesPage {
     picked: Option<Component>,
     rows: Vec<Row>,
     parsed: HashMap<&'static str, (String, Vec<Block>)>,
-    installed: Vec<(Component, String)>,
+    repositories: Vec<(Component, Option<String>)>,
     modal: Modal,
     spins: usize,
     manual: bool,
@@ -164,7 +164,7 @@ impl UpdatesPage {
             picked: None,
             rows: Vec::new(),
             parsed: HashMap::new(),
-            installed: Vec::new(),
+            repositories: Vec::new(),
             modal: Modal::new(cx),
             spins: 0,
             manual: false,
@@ -260,12 +260,12 @@ impl UpdatesPage {
         cx.notify();
     }
 
-    fn list_installed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let versions = self.launcher.read(cx).installed_versions(cx);
+    fn list_repositories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let versions = self.launcher.read(cx).versions(cx);
         cx.spawn_in(window, async move |this, cx| {
             let versions = versions.await;
             this.update_in(cx, |this, window, cx| {
-                this.installed = versions;
+                this.repositories = versions;
                 this.modal.open(window, cx);
                 cx.notify();
             })
@@ -282,11 +282,11 @@ impl UpdatesPage {
         } else {
             refresh.on_click(cx.listener(|this, _, _, cx| this.recheck(cx)))
         };
-        let installed = icon_button("updates-installed", PACKAGE, window, cx)
-            .on_click(cx.listener(|this, _, window, cx| this.list_installed(window, cx)));
+        let repositories = icon_button("updates-repositories", PACKAGE, window, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.list_repositories(window, cx)));
         let tools = icon_box()
             .bg(SURFACE_2.solid())
-            .child(installed)
+            .child(repositories)
             .child(refresh);
         Some(tools.into_any_element())
     }
@@ -543,9 +543,9 @@ impl UpdatesPage {
         )
     }
 
-    fn versions(&self, window: &mut Window, cx: &mut Context<Self>) -> Deferred {
+    fn repositories(&self, window: &mut Window, cx: &mut Context<Self>) -> Deferred {
         let mut list = div().flex().flex_col().gap(px(8.));
-        for (component, version) in &self.installed {
+        for (component, version) in &self.repositories {
             let id = ElementId::from(("repository", *component as usize));
             let hover = motion::hover(&id, FAST, window, cx);
             let logo = icon(GITHUB, 16.).text_color(TEXT_MUTED.mix(TEXT, hover.amount).solid());
@@ -559,7 +559,7 @@ impl UpdatesPage {
             list = list.child(
                 list_row()
                     .child(truncate(component.name()))
-                    .child(version_chip(version))
+                    .children(version.as_deref().map(version_chip))
                     .child(external(id, link, url, &hover, window)),
             );
         }
@@ -571,7 +571,7 @@ impl UpdatesPage {
             })
             .ok();
         };
-        let sheet = self.modal.sheet(list).title("Installed versions");
+        let sheet = self.modal.sheet(list).title("Repositories");
         sheet.on_close(close).show(window, cx)
     }
 }
@@ -613,8 +613,11 @@ impl Render for UpdatesPage {
             boxes
         });
         let history = self.history(window, cx);
-        let versions = self.modal.is_open().then(|| self.versions(window, cx));
-        div().children(boxes).children(history).children(versions)
+        let repositories = self.modal.is_open().then(|| self.repositories(window, cx));
+        div()
+            .children(boxes)
+            .children(history)
+            .children(repositories)
     }
 }
 
@@ -845,23 +848,30 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_package_icon_lists_what_is_installed(cx: &mut TestAppContext) {
+    fn the_package_icon_lists_every_repository_with_the_installed_version(cx: &mut TestAppContext) {
         let (bench, cx) = bench(cx, |_| {});
         let listed = |cx: &mut VisualTestContext| {
             bench.page.read_with(cx, |page, _| {
-                page.modal.is_open().then(|| page.installed.clone())
+                page.modal.is_open().then(|| page.repositories.clone())
             })
         };
         let list = |cx: &mut VisualTestContext| {
             bench
                 .page
-                .update_in(cx, |page, window, cx| page.list_installed(window, cx));
+                .update_in(cx, |page, window, cx| page.list_repositories(window, cx));
             cx.run_until_parked();
         };
         list(cx);
+        let shown = listed(cx).unwrap_or_default();
+        let components: Vec<Component> = shown.iter().map(|(component, _)| *component).collect();
+        assert_eq!(components, Component::ALL);
+        let installed: Vec<_> = shown
+            .iter()
+            .filter(|(_, version)| version.is_some())
+            .collect();
         assert_eq!(
-            listed(cx),
-            Some(vec![(Component::Launcher, VERSION.to_owned())])
+            installed,
+            [&(Component::Launcher, Some(VERSION.to_owned()))]
         );
         press(cx, "escape");
         assert_eq!(listed(cx), None);

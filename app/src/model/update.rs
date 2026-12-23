@@ -194,9 +194,9 @@ impl Launcher {
         .detach();
     }
 
-    pub fn installed_versions(&self, cx: &App) -> Task<Vec<(Component, String)>> {
+    pub fn versions(&self, cx: &App) -> Task<Vec<(Component, Option<String>)>> {
         let install = install(self);
-        cx.background_spawn(async move { update::installed(&install) })
+        cx.background_spawn(async move { update::versions(&install) })
     }
 
     pub fn announce_update_outcome(&self, cx: &mut Context<Self>) {
@@ -730,12 +730,19 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn installed_versions_come_from_this_install(cx: &mut TestAppContext) {
+    async fn every_component_is_listed_with_the_version_of_this_install(cx: &mut TestAppContext) {
         let bench = Bench::new(cx);
         let versions = bench
             .launcher
-            .read_with(cx, |launcher, cx| launcher.installed_versions(cx));
-        assert_eq!(versions.await, [(Component::Launcher, VERSION.to_owned())]);
+            .read_with(cx, |launcher, cx| launcher.versions(cx));
+        let launcher = Some(VERSION.to_owned());
+        let expected = Component::ALL.map(|component| {
+            let version = (component == Component::Launcher)
+                .then(|| launcher.clone())
+                .flatten();
+            (component, version)
+        });
+        assert_eq!(versions.await, expected);
         assert!(bench.calls().is_empty());
     }
 
