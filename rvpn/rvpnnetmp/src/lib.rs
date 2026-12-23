@@ -10,7 +10,7 @@ use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::mem::zeroed;
 use core::panic::PanicInfo;
-use core::ptr::{null, null_mut};
+use core::ptr::{from_mut, null, null_mut};
 use core::slice::from_raw_parts_mut;
 use core::sync::atomic::Ordering;
 
@@ -47,6 +47,8 @@ const DEFAULT_MAC: [u8; 6] = [0x02, 0x50, 0xDE, 0xAD, 0xBE, 0xEF];
 const PEER_ROUTES_INITIAL: usize = 16;
 const PEER_ROUTES_MAX: usize = 4096;
 const PEER_ROUTES_TAG: u32 = u32::from_be_bytes(*b"rPvR");
+const RX_RINGS_MAX: usize = 1024;
+const RX_RING_TAG: u32 = u32::from_be_bytes(*b"qRvR");
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
@@ -57,6 +59,11 @@ fn panic(_: &PanicInfo) -> ! {
 struct PeerRoute {
     file_object: *mut c_void,
     mac: [u8; 6],
+}
+
+struct FileRing {
+    file_object: *mut c_void,
+    ring: &'static mut RxRing,
 }
 
 #[derive(Clone, Copy)]
@@ -72,13 +79,30 @@ struct State {
     mac: Option<[u8; 6]>,
     queue: IrpQueue,
     picked: IrpQueue,
-    ring: RxRing,
+    rings: [Option<FileRing>; RX_RINGS_MAX],
     routes: Option<&'static mut [PeerRoute]>,
 }
 
 impl State {
     fn routes(&mut self) -> &mut [PeerRoute] {
         self.routes.as_deref_mut().unwrap_or_default()
+    }
+
+    fn route(&self, frame: &[u8]) -> Option<*mut c_void> {
+        let routes = self.routes.as_deref().unwrap_or_default();
+        if routes.iter().all(|route| route.file_object.is_null()) {
+            let first = self.rings.iter().flatten().next();
+            return first.map(|slot| slot.file_object).or_else(|| {
+                self.queue.entries[..self.queue.len]
+                    .first()
+                    .map(|entry| entry.file_object)
+            });
+        }
+        let mac = frame.first_chunk::<6>();
+        routes
+            .iter()
+            .find(|route| !route.file_object.is_null() && Some(&route.mac) == mac)
+            .map(|route| route.file_object)
     }
 }
 
@@ -93,7 +117,7 @@ static STATE: SpinLock = unsafe { zeroed() };
 
 const _: () = {
     let state: State = unsafe { zeroed() };
-    assert!(state.mac.is_none() && state.routes.is_none());
+    assert!(state.mac.is_none() && state.routes.is_none() && state.rings[0].is_none());
 };
 
 fn locked<R>(body: impl FnOnce(&mut State) -> R) -> R {
@@ -193,22 +217,72 @@ unsafe fn direct_buffer<'a>(irp: *mut Irp) -> &'a mut [u8] {
     }
 }
 
+fn ring_of(rings: &mut [Option<FileRing>], file_object: *mut c_void) -> Option<&mut RxRing> {
+    rings
+        .iter_mut()
+        .flatten()
+        .find(|slot| slot.file_object == file_object)
+        .map(|slot| &mut *slot.ring)
+}
+
+fn add_ring(file_object: *mut c_void) {
+    if locked(|state| {
+        ring_of(&mut state.rings, file_object).is_some() || state.rings.iter().all(Option::is_some)
+    }) {
+        return;
+    }
+    let size = size_of::<RxRing>();
+    let block = unsafe { ExAllocatePoolWithTag(NON_PAGED_POOL, size, RX_RING_TAG) };
+    if block.is_null() {
+        return;
+    }
+    let ring = unsafe {
+        block.write_bytes(0, size);
+        &mut *block.cast::<RxRing>()
+    };
+    let spare = locked(|state| {
+        if ring_of(&mut state.rings, file_object).is_some() {
+            return Some(ring);
+        }
+        match state.rings.iter_mut().find(|slot| slot.is_none()) {
+            Some(free) => {
+                *free = Some(FileRing { file_object, ring });
+                None
+            }
+            None => Some(ring),
+        }
+    });
+    if let Some(ring) = spare {
+        free_ring(ring);
+    }
+}
+
+fn free_ring(ring: &'static mut RxRing) {
+    unsafe { ExFreePoolWithTag(from_mut(ring).cast(), RX_RING_TAG) };
+}
+
 fn deliver(frame: &[u8]) {
     let (count, mode) = locked(|state| {
-        if state.queue.len == 0 {
-            state.ring.push(frame);
-            return (0, 0);
+        state.picked.len = 0;
+        if frame[0] & 1 != 0 {
+            state
+                .queue
+                .take_first_per_file(&mut state.picked, |entry| unsafe { claim(entry.irp) });
+            for slot in state.rings.iter_mut().flatten() {
+                if !state.picked.has_file(slot.file_object) {
+                    slot.ring.push(frame);
+                }
+            }
+        } else if let Some(file_object) = state.route(frame) {
+            let irp = state
+                .queue
+                .take(|entry| entry.file_object == file_object && unsafe { claim(entry.irp) });
+            if let Some(irp) = irp {
+                state.picked.push(Queued { irp, file_object });
+            } else if let Some(ring) = ring_of(&mut state.rings, file_object) {
+                ring.push(frame);
+            }
         }
-        let group = frame[0] & 1 != 0;
-        let mac = frame.first_chunk::<6>();
-        let route = state
-            .routes()
-            .iter()
-            .find(|route| !route.file_object.is_null() && Some(&route.mac) == mac)
-            .map(|route| route.file_object);
-        state.queue.take_first_per_file(&mut state.picked, |entry| {
-            (group || Some(entry.file_object) == route) && unsafe { claim(entry.irp) }
-        });
         (state.picked.len, state.mode)
     });
     for index in 0..count {
@@ -290,7 +364,7 @@ unsafe extern "system" fn dispatch_create(_: *mut DeviceObject, irp: *mut Irp) -
 
 unsafe extern "system" fn dispatch_close(_: *mut DeviceObject, irp: *mut Irp) -> NtStatus {
     let file_object = unsafe { (*(*irp).current_stack_location).file_object };
-    locked(|state| {
+    let closed = locked(|state| {
         for route in state
             .routes()
             .iter_mut()
@@ -298,7 +372,18 @@ unsafe extern "system" fn dispatch_close(_: *mut DeviceObject, irp: *mut Irp) ->
         {
             route.file_object = null_mut();
         }
+        state
+            .rings
+            .iter_mut()
+            .find(|slot| {
+                slot.as_ref()
+                    .is_some_and(|slot| slot.file_object == file_object)
+            })
+            .and_then(Option::take)
     });
+    if let Some(closed) = closed {
+        free_ring(closed.ring);
+    }
     unsafe { complete(irp, STATUS_SUCCESS, 0) }
 }
 
@@ -376,6 +461,7 @@ fn device_control(stack: &IoStackLocation, buffer: &mut [u8]) -> usize {
             0
         }
         IOCTL_RVPN_PEERMAC if input >= 6 => {
+            add_ring(stack.file_object);
             add_peer_route(stack.file_object, &buffer[..6]);
             0
         }
@@ -401,26 +487,28 @@ unsafe extern "system" fn cancel_routine(_: *mut DeviceObject, irp: *mut Irp) {
 }
 
 unsafe extern "system" fn dispatch_read(_: *mut DeviceObject, irp: *mut Irp) -> NtStatus {
+    let stack = unsafe { (*irp).current_stack_location };
+    let file_object = unsafe { (*stack).file_object };
+    add_ring(file_object);
     let mut evicted = None;
     let done = locked(|state| {
         if state.fifos.b2d.is_null() {
             return Some((STATUS_DEVICE_NOT_CONNECTED, 0));
         }
-        if state.ring.has_frames() {
+        if let Some(ring) = ring_of(&mut state.rings, file_object).filter(|ring| ring.has_frames())
+        {
             let out = unsafe { direct_buffer(irp) };
-            return Some((STATUS_SUCCESS, state.ring.drain(out, state.mode)));
+            return Some((STATUS_SUCCESS, ring.drain(out, state.mode)));
         }
         if state.queue.is_full() {
             evicted = state.queue.take(|entry| unsafe { claim(entry.irp) });
         }
-        let file_object = unsafe {
-            let stack = (*irp).current_stack_location;
+        unsafe {
             (*stack).control |= SL_PENDING_RETURNED;
             (*irp)
                 .cancel_routine
                 .store(cancel_routine as *mut c_void, Ordering::SeqCst);
-            (*stack).file_object
-        };
+        }
         state.queue.push(Queued { irp, file_object });
         None
     });

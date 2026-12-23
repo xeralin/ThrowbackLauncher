@@ -25,7 +25,7 @@ use windows_sys::Win32::System::Threading::{
 
 const MAX_PATH: usize = 260;
 const CMDLINE_MAX: usize = 1024;
-const INJECT_WAIT_MS: u32 = 5000;
+const LOAD_WAIT_MS: u32 = 5000;
 
 #[panic_handler]
 fn panic(_: &PanicInfo) -> ! {
@@ -94,7 +94,7 @@ fn run() -> u32 {
             WriteProcessMemory(process, remote, dll.as_ptr().cast(), dll.len(), null_mut());
             let entry: LPTHREAD_START_ROUTINE = transmute(LoadLibraryA as *const ());
             let thread = CreateRemoteThread(process, null(), 0, entry, remote, 0, null_mut());
-            WaitForSingleObject(thread, INJECT_WAIT_MS);
+            WaitForSingleObject(thread, LOAD_WAIT_MS);
             CloseHandle(thread);
             VirtualFreeEx(process, remote, 0, MEM_RELEASE);
         }

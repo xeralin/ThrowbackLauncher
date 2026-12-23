@@ -4,7 +4,7 @@ use crate::ffi::Irp;
 use crate::frame::{RX_FRAME_MAX, tlv_encode};
 
 const IRP_QUEUE_SIZE: usize = 1024;
-const RX_RING_SIZE: usize = 16;
+const RX_RING_SIZE: usize = 256;
 
 #[derive(Clone, Copy)]
 pub struct Queued {
@@ -27,6 +27,12 @@ impl IrpQueue {
         self.len += 1;
     }
 
+    pub fn has_file(&self, file_object: *mut c_void) -> bool {
+        self.entries[..self.len]
+            .iter()
+            .any(|entry| entry.file_object == file_object)
+    }
+
     pub fn take(&mut self, pick: impl FnMut(&Queued) -> bool) -> Option<*mut Irp> {
         let index = self.entries[..self.len].iter().position(pick)?;
         let irp = self.entries[index].irp;
@@ -40,14 +46,10 @@ impl IrpQueue {
         picked: &mut Self,
         mut pick: impl FnMut(&Queued) -> bool,
     ) {
-        picked.len = 0;
         let mut kept = 0;
         for index in 0..self.len {
             let entry = self.entries[index];
-            let seen = picked.entries[..picked.len]
-                .iter()
-                .any(|first| first.file_object == entry.file_object);
-            if !seen && pick(&entry) {
+            if !picked.has_file(entry.file_object) && pick(&entry) {
                 picked.push(entry);
             } else {
                 self.entries[kept] = entry;
@@ -89,11 +91,14 @@ impl RxRing {
             let slot = &self.frames[self.read_idx % RX_RING_SIZE];
             let frame = &slot.data[..usize::from(slot.len)];
             let count = tlv_encode(&mut out[written..], frame, mode);
+            if count == 0 && written > 0 {
+                break;
+            }
+            self.read_idx = self.read_idx.wrapping_add(1);
+            written += count;
             if count == 0 {
                 break;
             }
-            written += count;
-            self.read_idx = self.read_idx.wrapping_add(1);
         }
         written
     }
