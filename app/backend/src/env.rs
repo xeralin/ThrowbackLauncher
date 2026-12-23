@@ -91,8 +91,8 @@ pub fn home() -> PathBuf {
 
 fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
-        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
 }
 
 pub fn user_data_base() -> PathBuf {
