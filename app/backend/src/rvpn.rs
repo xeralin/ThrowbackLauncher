@@ -189,6 +189,7 @@ mod host {
             "modprobe tun".to_string(),
             format!("ip link delete {TAP}"),
             format!("ip tuntap add dev {TAP} mode tap user {uid}"),
+            "udevadm settle -t 5".to_string(),
             format!("ip link set {TAP} address {mac}"),
             format!("ip link set {TAP} up"),
             format!("ip link set {TAP} multicast on"),
@@ -1529,7 +1530,7 @@ exec sleep 600"#;
                 script,
                 format!(
                     "modprobe tun; ip link delete radminvpn0; \
-                     ip tuntap add dev radminvpn0 mode tap user 1000; \
+                     ip tuntap add dev radminvpn0 mode tap user 1000; udevadm settle -t 5; \
                      ip link set radminvpn0 address 02:1a:2B:3c:4D:5e; \
                      ip link set radminvpn0 up; ip link set radminvpn0 multicast on; \
                      ip link set radminvpn0 allmulticast on; \
