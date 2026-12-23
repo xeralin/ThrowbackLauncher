@@ -3,6 +3,7 @@ use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::ops::Range;
 use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_GUARD_PAGE, EXCEPTION_IN_PAGE_ERROR,
@@ -21,6 +22,8 @@ use windows_sys::Win32::System::Threading::{
 use crate::own;
 pub use crate::own::USER_SPACE;
 
+const CHUNK: usize = 1 << 18;
+const WINDOW: usize = 1 << 12;
 const OBJECT: u64 = 0x100;
 
 global_asm!(
@@ -174,6 +177,7 @@ extern "C" {
 }
 
 static WRITER: AtomicIsize = AtomicIsize::new(0);
+static BUFFER: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 static TRIES: [Try; 8] = [const {
     Try {
         thread: AtomicU32::new(0),
@@ -394,6 +398,10 @@ fn regions(range: Range<u64>) -> impl Iterator<Item = Range<u64>> {
     })
 }
 
+pub fn each(offset: u64, first: u64, second: u64, mut found: impl FnMut(u64)) {
+    each_region(USER_SPACE, offset, first, second, |hit, _| found(hit));
+}
+
 pub fn objects(first: u64, second: u64, mut found: impl FnMut(u64, u64)) {
     each_region(USER_SPACE, 0, first, second, |object, region| {
         if object + OBJECT > region.end {
@@ -421,6 +429,25 @@ fn each_region(
             }
             found(hit - offset, &region);
             at = hit + 8;
+        }
+    }
+}
+
+pub fn scan(window: usize, mut found: impl FnMut(u64, &[u8], usize)) {
+    let Ok(mut chunk) = BUFFER.try_lock() else {
+        return;
+    };
+    chunk.resize(CHUNK + WINDOW, 0);
+    let window = window.min(WINDOW);
+    for region in regions(USER_SPACE) {
+        let mut at = region.start;
+        while at < region.end {
+            let len = ((region.end - at) as usize).min(CHUNK + window);
+            if !copy(at, &mut chunk[..len]) {
+                break;
+            }
+            found(at, &chunk[..len], len.min(CHUNK));
+            at += CHUNK as u64;
         }
     }
 }

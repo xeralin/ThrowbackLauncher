@@ -24,9 +24,16 @@ pub struct Pages {
     pub label_text: u32,
     pub label_via: Option<u32>,
     pub label_wide: bool,
+    pub colors: Colors,
     pub upper: i32,
     pub kids: i32,
     pub third: i32,
+    pub repaint: u64,
+}
+
+pub enum Colors {
+    Old { class2: u32 },
+    New { class: u32, class2: u32 },
 }
 
 pub struct Flash {

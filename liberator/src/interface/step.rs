@@ -2,19 +2,32 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, TryLockError};
 
 use super::cards::{self, List};
+use super::color::{self, Pass};
 use super::element::Element;
 use super::gear::Gear;
 use super::home;
 use super::topbar::TopBar;
-use super::{context, in_image, mem, menu_up, pages};
+use super::{context, in_image, mem, menu_up, pages, ticks};
+
+const LATE_MS: u32 = 100;
+const GONE_MS: u32 = 3000;
 
 #[derive(Default)]
 struct State {
     running: bool,
+    colors: Pass,
     last: (u64, u64),
     top_bar: TopBar,
     gear: Gear,
     list: Option<List>,
+    late: Vec<Late>,
+}
+
+struct Late {
+    component: u64,
+    root: Element,
+    seen: u32,
+    walked: u32,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -38,6 +51,11 @@ impl State {
         let Some(state) = mem::read::<u32>(component + u64::from(pages.state)) else {
             return;
         };
+        if let Some(accent) = context().accent {
+            if self.colors.due() {
+                self.colors.run(accent);
+            }
+        }
         if component == self.last.0 && state != pages.built {
             self.last = (0, 0);
         }
@@ -48,10 +66,32 @@ impl State {
         }
         self.top_bar.labels_frame();
         self.gear.frame(component);
+        self.late_colors(component);
         if let Some(list) = &self.list {
             list.frame();
         }
         self.top_bar.corner_frame();
+    }
+
+    fn late_colors(&mut self, component: u64) {
+        let now = ticks();
+        self.late
+            .retain(|late| now.wrapping_sub(late.seen) < GONE_MS);
+        let Some(late) = self
+            .late
+            .iter_mut()
+            .find(|late| late.component == component)
+        else {
+            return;
+        };
+        late.seen = now;
+        if now.wrapping_sub(late.walked) < LATE_MS || root(component) != Some(late.root) {
+            return;
+        }
+        late.walked = now;
+        if let Some(accent) = context().accent {
+            color::recolor_late(late.root, accent);
+        }
     }
 
     fn built(&mut self, component: u64) -> Option<()> {
@@ -63,6 +103,18 @@ impl State {
         self.last = (component, root.0);
         if TopBar::is_bar(component) {
             self.top_bar.bar(component);
+        }
+        if let Some(accent) = context().accent {
+            self.colors.run(accent);
+            color::recolor_tree(root, accent, self.colors.done());
+            let now = ticks();
+            self.late.retain(|late| late.component != component);
+            self.late.push(Late {
+                component,
+                root,
+                seen: now,
+                walked: now,
+            });
         }
         self.gear.wait(component, root);
         cards::training(root);

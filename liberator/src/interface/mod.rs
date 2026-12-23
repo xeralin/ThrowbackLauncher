@@ -1,5 +1,6 @@
 mod builds;
 mod cards;
+mod color;
 mod element;
 mod events;
 mod flash;
@@ -27,14 +28,17 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use builds::{Build, LoneWolf, Pages, Start, TreeHook, BUILDS};
+use color::Accent;
 
 pub struct Config {
+    pub accent: Option<u32>,
     pub event_backgrounds: bool,
 }
 
 pub(crate) struct Context {
     pub base: u64,
     pub build: &'static Build,
+    pub accent: Option<Accent>,
     pub event_backgrounds: bool,
 }
 
@@ -100,6 +104,7 @@ pub fn attach(config: Config) {
     let context = Context {
         base,
         build,
+        accent: config.accent.map(color::accent),
         event_backgrounds: config.event_backgrounds,
     };
     if CONTEXT.set(context).is_err() {
@@ -224,8 +229,15 @@ fn watch_pages(build: &'static Build) {
         spawn(flash::walk);
     }
     loop {
-        unsafe { Sleep(500) };
-        housekeep();
+        for round in 0..5 {
+            unsafe { Sleep(100) };
+            if round == 0 {
+                housekeep();
+            }
+            if let Some(accent) = context().accent {
+                color::late(accent);
+            }
+        }
     }
 }
 

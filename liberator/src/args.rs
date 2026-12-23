@@ -8,6 +8,7 @@ use windows_sys::Win32::System::Memory::{
 
 pub struct Args {
     pub port: u16,
+    pub accent: Option<u32>,
     pub event_backgrounds: bool,
 }
 
@@ -30,6 +31,7 @@ pub fn read() -> Option<Args> {
     let value = |name| text.split_whitespace().skip_while(|n| *n != name).nth(1);
     Some(Args {
         port: value("--runtime")?.parse().ok()?,
+        accent: value("--accent").and_then(|accent| u32::from_str_radix(accent, 16).ok()),
         event_backgrounds: value("--event-backgrounds") == Some("1"),
     })
 }

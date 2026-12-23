@@ -32,6 +32,7 @@ extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_void)
             own::image(module);
             let args = args::read();
             interface::attach(interface::Config {
+                accent: args.as_ref().and_then(|args| args.accent),
                 event_backgrounds: args.is_some_and(|args| args.event_backgrounds),
             });
             unsafe { CloseHandle(CreateThread(null(), 0, Some(start), null(), 0, null_mut())) };
