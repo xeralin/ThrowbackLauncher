@@ -7537,6 +7537,13 @@ impl Runner {
             .is_none_or(|(_, addr)| self.eng.read_u8(self.eng.at(*addr)) != 0)
     }
 
+    fn menu_ready(&self) -> bool {
+        MENU_READY
+            .iter()
+            .find(|(b, _)| *b == self.build)
+            .is_none_or(|(_, addr)| self.eng.read_u64(self.eng.at(*addr)) != 0)
+    }
+
     fn apply_event_mode(&self, root: &mut TNode, em: &str) {
         if root.children.is_empty() {
             return;
@@ -7799,7 +7806,8 @@ impl Runner {
             &mut self.ownership,
             &mut self.onboarding,
             &mut self.badges,
-        ) {
+        ) || (!self.unlocked && !self.menu_ready())
+        {
             self.unlocked = false;
             return;
         }
