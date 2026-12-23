@@ -4091,9 +4091,20 @@ enum Roster {
     Encoded {
         lists: [u64; 2],
         dec_head: HeadCodec,
-        handles: &'static [u64],
+        handle: Handle,
         dec_handle: fn(u64) -> u64,
-        session_handles: Option<(u64, [u64; 2], &'static [u64])>,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum Handle {
+    Loadout(u64),
+    Selection(u64),
+    Session {
+        loadout: u64,
+        config: u64,
+        flags: [u64; 2],
+        selection: u64,
     },
 }
 
@@ -4297,9 +4308,8 @@ static Y5S1_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0x300, 0x4D8],
             dec_head: [plain_u64; 2],
-            handles: &[0x98],
+            handle: Handle::Loadout(0x98),
             dec_handle: plain_u64,
-            session_handles: None,
         },
         loadout: 0x40,
         dec_loadout: None,
@@ -4537,9 +4547,8 @@ static Y5S4_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0x4F8, 0x780],
             dec_head: [y5s4_dec_list; 2],
-            handles: &[0x158],
+            handle: Handle::Loadout(0x158),
             dec_handle: y5s4_dec_handle,
-            session_handles: None,
         },
         loadout: 0x38,
         dec_loadout: None,
@@ -4617,9 +4626,8 @@ static Y6S1_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0x420, 0x770],
             dec_head: [y6s1_dec_list; 2],
-            handles: &[0xB0],
+            handle: Handle::Loadout(0xB0),
             dec_handle: y6s1_dec_handle,
-            session_handles: None,
         },
         loadout: 0x38,
         dec_loadout: None,
@@ -4701,9 +4709,8 @@ static Y6S2_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0x500, 0xB00],
             dec_head: [y6s2_dec_list; 2],
-            handles: &[0x48],
+            handle: Handle::Loadout(0x48),
             dec_handle: y6s2_dec_handle,
-            session_handles: None,
         },
         loadout: 0x38,
         dec_loadout: None,
@@ -4781,9 +4788,8 @@ static Y6S3_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0x660, 0x9A8],
             dec_head: [y6s3_dec_list; 2],
-            handles: &[0x70],
+            handle: Handle::Loadout(0x70),
             dec_handle: y6s3_dec_handle,
-            session_handles: None,
         },
         loadout: 0x38,
         dec_loadout: None,
@@ -4865,9 +4871,13 @@ static Y6S4_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0x540, 0x8E8],
             dec_head: [y6s4_dec_list; 2],
-            handles: &[0x908],
+            handle: Handle::Session {
+                loadout: 0x908,
+                config: 0x63B71E8,
+                flags: [0x68, 0x2EC],
+                selection: 0x150,
+            },
             dec_handle: y6s4_dec_handle,
-            session_handles: Some((0x63B71E8, [0x68, 0x2EC], &[0x438, 0x150])),
         },
         loadout: 0x38,
         dec_loadout: None,
@@ -4951,9 +4961,13 @@ static Y7S1_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0x650, 0xA40],
             dec_head: [y7s1_dec_list; 2],
-            handles: &[0x910],
+            handle: Handle::Session {
+                loadout: 0x910,
+                config: 0x6C8E3B8,
+                flags: [0x68, 0x2E2],
+                selection: 0x3C0,
+            },
             dec_handle: y7s1_dec_handle,
-            session_handles: Some((0x6C8E3B8, [0x68, 0x2E2], &[0xD8, 0x3C0])),
         },
         loadout: 0x38,
         dec_loadout: None,
@@ -5032,9 +5046,8 @@ static Y7S2_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0x500, 0xA08],
             dec_head: [y7s2_dec_list; 2],
-            handles: &[0x3F8, 0x110],
+            handle: Handle::Selection(0x110),
             dec_handle: y7s2_dec_handle,
-            session_handles: None,
         },
         loadout: 0x38,
         dec_loadout: None,
@@ -5114,9 +5127,8 @@ static Y7S3_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0x5F0, 0x958],
             dec_head: [y7s3_dec_list; 2],
-            handles: &[0x370, 0x88],
+            handle: Handle::Selection(0x88),
             dec_handle: y7s3_dec_handle,
-            session_handles: None,
         },
         loadout: 0x38,
         dec_loadout: None,
@@ -5206,9 +5218,8 @@ static Y7S4_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0x678, 0xA40],
             dec_head: [y7s4_dec_list, y7s4_dec_count],
-            handles: &[0x110, 0x450],
+            handle: Handle::Selection(0x450),
             dec_handle: y7s4_dec_handle,
-            session_handles: None,
         },
         loadout: 0x38,
         dec_loadout: None,
@@ -5295,9 +5306,8 @@ static Y8S1_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0x440, 0x908],
             dec_head: [y8s1_dec_list, y8s1_dec_count],
-            handles: &[0x4D0, 0x1A0],
+            handle: Handle::Selection(0x1A0),
             dec_handle: y8s1_dec_handle,
-            session_handles: None,
         },
         loadout: 0x18,
         dec_loadout: Some(y8s1_dec_loadout),
@@ -5393,9 +5403,8 @@ static Y8S2_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0x9F0, 0x428],
             dec_head: [y8s2_dec_list, y8s2_dec_count],
-            handles: &[0xA0, 0x3D8],
+            handle: Handle::Selection(0x3D8),
             dec_handle: y8s2_dec_handle,
-            session_handles: None,
         },
         loadout: 0x28,
         dec_loadout: Some(y8s2_dec_loadout),
@@ -5507,9 +5516,8 @@ static Y8S3_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0xB20, 0x510],
             dec_head: [y8s3_dec_list, y8s3_dec_count],
-            handles: &[0xA8, 0x3E0],
+            handle: Handle::Selection(0x3E0),
             dec_handle: y8s3_dec_handle,
-            session_handles: None,
         },
         loadout: 0x18,
         dec_loadout: Some(y8s3_dec_loadout),
@@ -5623,9 +5631,8 @@ static Y8S4_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0xC10, 0x878],
             dec_head: [y8s4_dec_list, y8s4_dec_count],
-            handles: &[0xB0, 0x3E0],
+            handle: Handle::Selection(0x3E0),
             dec_handle: y8s4_dec_handle,
-            session_handles: None,
         },
         loadout: 0x18,
         dec_loadout: Some(y8s4_dec_loadout),
@@ -5744,9 +5751,8 @@ static Y9S1_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0xC08, 0x408],
             dec_head: [y9s1_dec_list, y9s1_dec_count],
-            handles: &[0xC0, 0x3F8],
+            handle: Handle::Selection(0x3F8),
             dec_handle: y9s1_dec_handle,
-            session_handles: None,
         },
         loadout: 0x30,
         dec_loadout: Some(y9s1_dec_loadout),
@@ -5865,9 +5871,8 @@ static Y9S2_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0xAF0, 0x4A8],
             dec_head: [y9s2_dec_list, y9s2_dec_count],
-            handles: &[0xB8, 0x3F0],
+            handle: Handle::Selection(0x3F0),
             dec_handle: y9s2_dec_handle,
-            session_handles: None,
         },
         loadout: 0x20,
         dec_loadout: Some(y9s2_dec_loadout),
@@ -5989,9 +5994,8 @@ static Y9S3_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0xCE8, 0x8F0],
             dec_head: [y9s3_dec_list, y9s3_dec_count],
-            handles: &[0x88, 0x3C0],
+            handle: Handle::Selection(0x3C0),
             dec_handle: y9s3_dec_handle,
-            session_handles: None,
         },
         loadout: 0x28,
         dec_loadout: Some(y9s3_dec_loadout),
@@ -6113,9 +6117,8 @@ static Y9S4_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0xCD0, 0x8A0],
             dec_head: [y9s4_dec_list, y9s4_dec_count],
-            handles: &[0xE8, 0x428],
+            handle: Handle::Selection(0xE8),
             dec_handle: y9s4_dec_handle,
-            session_handles: None,
         },
         loadout: 0x30,
         dec_loadout: Some(y9s4_dec_loadout),
@@ -6237,9 +6240,8 @@ static Y10S1_GAME: GameProfile = GameProfile {
         roster: Roster::Encoded {
             lists: [0xDD0, 0xAC8],
             dec_head: [y10s1_dec_list, y10s1_dec_count],
-            handles: &[0xB0, 0x3E8],
+            handle: Handle::Selection(0x3E8),
             dec_handle: y10s1_dec_handle,
-            session_handles: None,
         },
         loadout: 0x18,
         dec_loadout: Some(y10s1_dec_loadout),
@@ -6692,31 +6694,47 @@ impl Runner {
             return;
         };
         let gm = self.gm(game);
-        if !(5..=7).contains(&self.game_state(game, gm)) {
-            return;
-        }
+        let state = self.game_state(game, gm);
         let containers: Vec<u64> = match round.roster {
-            Roster::Plain { list, handle } => (-5..5)
-                .map(|player| {
-                    self.loadout_container(
-                        round,
-                        self.deref_chain(gm, &[list, player * 8, 0x00, handle, 0x00]),
-                    )
-                })
-                .collect(),
+            Roster::Plain { list, handle } => {
+                if state != 5 {
+                    return;
+                }
+                (-5..5)
+                    .map(|player| {
+                        self.loadout_container(
+                            round,
+                            self.deref_chain(gm, &[list, player * 8, 0x00, handle, 0x00]),
+                        )
+                    })
+                    .collect()
+            }
             Roster::Encoded {
                 lists,
                 dec_head,
-                handles,
+                handle,
                 dec_handle,
-                session_handles,
             } => {
-                let handles = session_handles
-                    .filter(|(config, flags, _)| {
-                        let host = self.eng.read_ptr(self.eng.at(*config));
-                        host != 0 && flags.iter().all(|f| self.eng.read_u8(host + f) != 0)
-                    })
-                    .map_or(handles, |(_, _, session)| session);
+                let (at, states) = match handle {
+                    Handle::Loadout(at) => (at, 5..=5),
+                    Handle::Selection(at) => (at, 5..=7),
+                    Handle::Session {
+                        loadout,
+                        config,
+                        flags,
+                        selection,
+                    } => {
+                        let host = self.eng.read_ptr(self.eng.at(config));
+                        if host != 0 && flags.iter().all(|f| self.eng.read_u8(host + f) != 0) {
+                            (selection, 5..=7)
+                        } else {
+                            (loadout, 5..=5)
+                        }
+                    }
+                };
+                if !states.contains(&state) {
+                    return;
+                }
                 lists
                     .iter()
                     .flat_map(|&at| {
@@ -6729,13 +6747,11 @@ impl Runner {
                     })
                     .map(|entry| self.deref_chain(entry, &[0x00, 0x00]))
                     .filter(|&pawn| pawn != 0)
-                    .flat_map(|pawn| {
-                        handles.iter().map(move |at| {
-                            self.loadout_container(
-                                round,
-                                self.deref_chain(dec_handle(self.eng.read_u64(pawn + at)), &[0x00]),
-                            )
-                        })
+                    .map(|pawn| {
+                        self.loadout_container(
+                            round,
+                            self.deref_chain(dec_handle(self.eng.read_u64(pawn + at)), &[0x00]),
+                        )
                     })
                     .collect()
             }
