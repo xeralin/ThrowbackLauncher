@@ -6895,7 +6895,7 @@ impl Runner {
                 self.match_end = true;
                 self.apply_match_end();
             }
-        } else if !self.write_state("EndMatch") {
+        } else if self.classic_round_live() && !self.write_state("EndMatch") {
             self.write_chain("EndMatch", &[1]);
             self.write_chain("EndMatchTrigger", &[1]);
         }
@@ -6915,6 +6915,15 @@ impl Runner {
         CLASSIC_TIMERS
             .iter()
             .find(|timer| timer.build == self.build)
+    }
+
+    fn classic_round_live(&self) -> bool {
+        self.classic_timer().is_some_and(|timer| {
+            let gm = self.classic_gm(timer);
+            gm != 0
+                && (6..=7).contains(&self.eng.read_u32(gm + timer.state))
+                && self.eng.read_u8(gm + timer.armed) != 0
+        })
     }
 
     fn classic_gm(&self, timer: &ClassicTimer) -> u64 {
