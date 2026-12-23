@@ -3,6 +3,7 @@ pub struct Build {
     pub pages: Option<Pages>,
     pub flash: Option<Flash>,
     pub tree: Option<Tree>,
+    pub hunt: Option<Hunt>,
 }
 
 pub struct Pages {
@@ -51,6 +52,77 @@ pub struct Tree {
 pub enum TreeHook {
     Builder(u32),
     Fill(u32),
+}
+
+pub struct Hunt {
+    pub unlock: Option<Unlock>,
+    pub start: Option<Start>,
+    pub lone_wolf: Option<LoneWolf>,
+    pub network: Option<Network>,
+    pub flows: Option<Flows>,
+}
+
+pub struct Unlock {
+    pub class: u32,
+    pub slot: u32,
+    pub slot2: Option<u32>,
+    pub none: u32,
+    pub class2: Option<(u32, u32)>,
+}
+
+pub enum LoneWolf {
+    Jump(u32, u32),
+    NotEqual(u32),
+}
+
+pub enum Start {
+    Request {
+        at: u32,
+        from: u32,
+        to: u32,
+    },
+    Session {
+        at: u32,
+        params: u32,
+    },
+    Card {
+        at: u32,
+        to: u32,
+    },
+    Local {
+        at: u32,
+        kind: u32,
+        to: u32,
+        mode: Register,
+    },
+}
+
+pub enum Register {
+    Rbx,
+    R14,
+}
+
+pub struct Network {
+    pub manager: u32,
+    pub home: Home,
+    pub params: u32,
+    pub start: u32,
+    pub release: Option<u32>,
+    pub old: bool,
+    pub result: bool,
+}
+
+pub enum Home {
+    Function(u32),
+    List(u32),
+}
+
+pub struct Flows {
+    pub service: u32,
+    pub array: u32,
+    pub strategy: u32,
+    pub lone_wolf: u32,
+    pub operations: u32,
 }
 
 include!("../tables/interface.rs");

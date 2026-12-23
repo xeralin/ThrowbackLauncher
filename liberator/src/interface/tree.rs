@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::builds::{Tree, TreeHook};
-use super::{at, context, in_image, mem, menu_since, menu_up, quiet, ticks};
+use super::{at, context, hunt, in_image, mem, menu_since, menu_up, quiet, ticks};
 
 const COUNT: u32 = 0x3FFF_FFFF;
 const EARLY_MS: u32 = 300;
@@ -438,6 +438,27 @@ fn mute_tree(entry: u64, keep: u64, depth: u32) {
     }
 }
 
+fn mark_tree(node: u64, depth: u32) {
+    let Some((slots, len)) = list(node) else {
+        return;
+    };
+    if len == 0 || len > 32 || !mem::readable(slots, 8 * u64::from(len)) {
+        return;
+    }
+    for index in 0..u64::from(len) {
+        let Some(entry) = mem::read::<u64>(slots + 8 * index) else {
+            return;
+        };
+        if !mem::readable(entry, 0x80) || hunt::mark(entry) {
+            continue;
+        }
+        let class = mem::read::<u64>(entry);
+        if depth < 3 && class.is_some_and(|class| class > context().base && in_image(class)) {
+            mark_tree(entry, depth + 1);
+        }
+    }
+}
+
 fn edit_root(root: u64, pairs: &mut Pairs) {
     if tree().multiplayer.is_some() {
         if let Some((slots, len)) = list(root) {
@@ -456,6 +477,9 @@ fn edit_root(root: u64, pairs: &mut Pairs) {
     }
     drop_walk(root, 0, pairs);
     local_for_custom_game(root);
+    if hunt::ready() {
+        mark_tree(root, 0);
+    }
 }
 
 fn learn(root: u64) {

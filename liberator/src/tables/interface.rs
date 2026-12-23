@@ -83,6 +83,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y9S4_DX11,
@@ -109,6 +110,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y9S4_DX12,
@@ -135,6 +137,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y9S3_DX11,
@@ -161,6 +164,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y9S3_DX12,
@@ -187,6 +191,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y9S2,
@@ -213,6 +218,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y9S2_VULKAN,
@@ -239,6 +245,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y9S1,
@@ -265,6 +272,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y9S1_VULKAN,
@@ -291,6 +299,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y8S4,
@@ -317,6 +326,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y8S4_VULKAN,
@@ -343,6 +353,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y8S3,
@@ -369,6 +380,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y8S3_VULKAN,
@@ -395,6 +407,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y8S2,
@@ -421,6 +434,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y8S2_VULKAN,
@@ -447,6 +461,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y8S1,
@@ -473,6 +488,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y8S1_VULKAN,
@@ -499,6 +515,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y7S4,
@@ -525,6 +542,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y7S4_VULKAN,
@@ -551,6 +569,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y7S3,
@@ -577,6 +596,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y7S3_VULKAN,
@@ -603,6 +623,7 @@ pub static BUILDS: &[Build] = &[
         }),
         flash: None,
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y7S2,
@@ -636,6 +657,7 @@ pub static BUILDS: &[Build] = &[
             home: false,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y7S2_VULKAN,
@@ -669,6 +691,7 @@ pub static BUILDS: &[Build] = &[
             home: false,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y7S1,
@@ -702,6 +725,7 @@ pub static BUILDS: &[Build] = &[
             home: false,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y7S1_VULKAN,
@@ -735,6 +759,7 @@ pub static BUILDS: &[Build] = &[
             home: false,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y6S4,
@@ -768,6 +793,7 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y6S4_VULKAN,
@@ -801,6 +827,7 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y6S3,
@@ -834,6 +861,7 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y6S3_VULKAN,
@@ -867,6 +895,7 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y6S2,
@@ -900,6 +929,7 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y6S2_VULKAN,
@@ -933,6 +963,7 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y6S1,
@@ -966,6 +997,7 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y6S1_VULKAN,
@@ -999,6 +1031,7 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y5S4,
@@ -1032,6 +1065,7 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y5S4_VULKAN,
@@ -1065,6 +1099,7 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y5S3,
@@ -1098,6 +1133,7 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y5S3_VULKAN,
@@ -1131,6 +1167,7 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: None,
     },
     Build {
         image_size: Y5S2,
@@ -1164,6 +1201,13 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: Some(Hunt {
+            unlock: None,
+            start: Some(Start::Card { at: 0x332C0AE, to: 0x332C2B0 }),
+            lone_wolf: None,
+            network: Some(Network { manager: 0x67F4908, home: Home::List(0xC0), params: 0x24D7490, start: 0x25E37D0, release: None, old: false, result: true }),
+            flows: Some(Flows { service: 0x551D180, array: 0x248, strategy: 0x38, lone_wolf: 0x4C9E280, operations: 0x4C9E940 }),
+        }),
     },
     Build {
         image_size: Y5S2_VULKAN,
@@ -1197,6 +1241,13 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: Some(Hunt {
+            unlock: None,
+            start: Some(Start::Card { at: 0x2FA173A, to: 0x2FA1920 }),
+            lone_wolf: None,
+            network: Some(Network { manager: 0x5DFBF40, home: Home::List(0xC0), params: 0x177C670, start: 0x1ABD150, release: None, old: false, result: true }),
+            flows: Some(Flows { service: 0x4E15ED8, array: 0x248, strategy: 0x38, lone_wolf: 0x45BC6E0, operations: 0x45BCDA0 }),
+        }),
     },
     Build {
         image_size: Y5S1,
@@ -1230,6 +1281,13 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x3A6DC18, slot: 0x180, slot2: None, none: 0xC0BC0, class2: None }),
+            start: Some(Start::Card { at: 0x101951B, to: 0x10190E0 }),
+            lone_wolf: None,
+            network: Some(Network { manager: 0x53A6830, home: Home::Function(0xBBE3E0), params: 0xAB9090, start: 0xC1F240, release: Some(0xDDB50), old: false, result: true }),
+            flows: Some(Flows { service: 0x60894D8, array: 0x248, strategy: 0x20, lone_wolf: 0x398F8F8, operations: 0x398F488 }),
+        }),
     },
     Build {
         image_size: Y5S1_VULKAN,
@@ -1263,6 +1321,13 @@ pub static BUILDS: &[Build] = &[
             home: true,
         }),
         tree: None,
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x3A89D58, slot: 0x180, slot2: None, none: 0xC0E20, class2: None }),
+            start: Some(Start::Card { at: 0x102815B, to: 0x1027D20 }),
+            lone_wolf: None,
+            network: Some(Network { manager: 0x53C86E8, home: Home::Function(0xBCDC20), params: 0xAC7DD0, start: 0xC2EA00, release: Some(0xDDE70), old: false, result: true }),
+            flows: Some(Flows { service: 0x60AB508, array: 0x248, strategy: 0x20, lone_wolf: 0x39AAFF0, operations: 0x39AAB80 }),
+        }),
     },
     Build {
         image_size: Y4S4,
@@ -1285,6 +1350,13 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x38F53A0, 0x38F56D0, 0x38F5A00, 0x38F5D30, 0x3919B78, 0x3919168],
             hook: TreeHook::Fill(0x210),
             notice: None,
+        }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x38F89C0, slot: 0x1C0, slot2: Some(0x180), none: 0xC1F00, class2: Some((0x38F50A0, 0x180)) }),
+            start: Some(Start::Request { at: 0xF6FAC0, from: 3, to: 5 }),
+            lone_wolf: None,
+            network: Some(Network { manager: 0x52DE300, home: Home::Function(0xB8E5B0), params: 0xA91470, start: 0xBEF600, release: Some(0xC16E0), old: false, result: true }),
+            flows: None,
         }),
     },
     Build {
@@ -1309,6 +1381,13 @@ pub static BUILDS: &[Build] = &[
             hook: TreeHook::Fill(0x210),
             notice: None,
         }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x38A39B0, slot: 0x1C0, slot2: Some(0x180), none: 0xB6160, class2: Some((0x38D66B8, 0x180)) }),
+            start: Some(Start::Request { at: 0x157EBC0, from: 4, to: 6 }),
+            lone_wolf: None,
+            network: Some(Network { manager: 0x52251F0, home: Home::Function(0xBF3B90), params: 0xAFC460, start: 0xC595B0, release: Some(0xB5940), old: false, result: true }),
+            flows: None,
+        }),
     },
     Build {
         image_size: Y4S2,
@@ -1331,6 +1410,13 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x375DD38, 0x3743F38, 0x3764ED8, 0x3744238, 0x375ED58],
             hook: TreeHook::Fill(0x1F8),
             notice: None,
+        }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x37639D8, slot: 0x1B8, slot2: Some(0x178), none: 0x1065F0, class2: Some((0x3744538, 0x178)) }),
+            start: Some(Start::Session { at: 0xB1CB50, params: 0x80 }),
+            lone_wolf: Some(LoneWolf::Jump(0x1A59763, 0x1A59716)),
+            network: Some(Network { manager: 0x4FF0FF8, home: Home::Function(0xB3ED80), params: 0xA546A0, start: 0xBA4E40, release: Some(0x106460), old: false, result: true }),
+            flows: None,
         }),
     },
     Build {
@@ -1355,6 +1441,13 @@ pub static BUILDS: &[Build] = &[
             hook: TreeHook::Fill(0x200),
             notice: None,
         }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x361D340, slot: 0x1C0, slot2: Some(0x178), none: 0x11BF10, class2: Some((0x360AC18, 0x178)) }),
+            start: Some(Start::Session { at: 0xB21790, params: 0x80 }),
+            lone_wolf: Some(LoneWolf::Jump(0x1A8D4C0, 0x1A8D47C)),
+            network: Some(Network { manager: 0x4EA95C0, home: Home::Function(0xB494C0), params: 0xA58B70, start: 0xBB83B0, release: Some(0x11BEA0), old: false, result: true }),
+            flows: None,
+        }),
     },
     Build {
         image_size: Y3S4,
@@ -1377,6 +1470,13 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x3701628],
             hook: TreeHook::Fill(0x1F8),
             notice: None,
+        }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x3712970, slot: 0x1C0, slot2: Some(0x178), none: 0x11D900, class2: Some((0x3711020, 0x178)) }),
+            start: Some(Start::Session { at: 0xB8EE80, params: 0x80 }),
+            lone_wolf: Some(LoneWolf::Jump(0x1B4BFFF, 0x1B4BFB2)),
+            network: Some(Network { manager: 0x4F9D7D0, home: Home::Function(0xBB7E30), params: 0xAC3E00, start: 0xC27660, release: Some(0x11D890), old: false, result: true }),
+            flows: None,
         }),
     },
     Build {
@@ -1401,6 +1501,13 @@ pub static BUILDS: &[Build] = &[
             hook: TreeHook::Fill(0x1E8),
             notice: None,
         }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x32A57D0, slot: 0x1B0, slot2: Some(0x168), none: 0x11BF30, class2: Some((0x3275628, 0x168)) }),
+            start: Some(Start::Session { at: 0xD29590, params: 0x80 }),
+            lone_wolf: Some(LoneWolf::Jump(0x17EE1C1, 0x17EE1A0)),
+            network: Some(Network { manager: 0x506D7C0, home: Home::Function(0xD49190), params: 0xC02990, start: 0xDB4360, release: None, old: false, result: false }),
+            flows: None,
+        }),
     },
     Build {
         image_size: Y3S2,
@@ -1423,6 +1530,13 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x31CC170],
             hook: TreeHook::Fill(0x1E0),
             notice: None,
+        }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x31D4200, slot: 0x1A8, slot2: Some(0x160), none: 0x1B0E870, class2: Some((0x31B7DD0, 0x160)) }),
+            start: None,
+            lone_wolf: Some(LoneWolf::Jump(0x173D071, 0x173D050)),
+            network: Some(Network { manager: 0x4E85130, home: Home::Function(0xB47280), params: 0x9F8B00, start: 0xBB02B0, release: None, old: false, result: false }),
+            flows: None,
         }),
     },
     Build {
@@ -1447,6 +1561,13 @@ pub static BUILDS: &[Build] = &[
             hook: TreeHook::Fill(0x1D0),
             notice: None,
         }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x313BE48, slot: 0x198, slot2: Some(0x150), none: 0x127C960, class2: Some((0x3094770, 0x150)) }),
+            start: None,
+            lone_wolf: Some(LoneWolf::Jump(0x1783B92, 0x1783B72)),
+            network: Some(Network { manager: 0x4A48928, home: Home::Function(0xB749C0), params: 0xA09860, start: 0xBE7760, release: Some(0xA16AB0), old: true, result: false }),
+            flows: None,
+        }),
     },
     Build {
         image_size: Y2S1,
@@ -1469,6 +1590,13 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x29D0ED0],
             hook: TreeHook::Fill(0x178),
             notice: Some(0x149F2C0),
+        }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x29CFD80, slot: 0x130, slot2: None, none: 0x1609430, class2: Some((0x29D0078, 0x130)) }),
+            start: Some(Start::Local { at: 0xE9A3CC, kind: 0xE70, to: 0xE9A43D, mode: Register::Rbx }),
+            lone_wolf: Some(LoneWolf::NotEqual(0x14A78CD)),
+            network: Some(Network { manager: 0x434B550, home: Home::Function(0xACB1F0), params: 0x98D420, start: 0xB30540, release: Some(0x998ED0), old: true, result: true }),
+            flows: None,
         }),
     },
     Build {
@@ -1493,6 +1621,13 @@ pub static BUILDS: &[Build] = &[
             hook: TreeHook::Fill(0x1B8),
             notice: None,
         }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x3049418, slot: 0x190, slot2: Some(0x148), none: 0x1BB4D10, class2: Some((0x2FBBF10, 0x148)) }),
+            start: None,
+            lone_wolf: Some(LoneWolf::Jump(0x1826F52, 0x1826F32)),
+            network: Some(Network { manager: 0x47BC8C8, home: Home::Function(0xCDF6D0), params: 0xB73B90, start: 0xD50330, release: Some(0xB81F30), old: true, result: true }),
+            flows: None,
+        }),
     },
     Build {
         image_size: Y2S3,
@@ -1515,6 +1650,13 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x2F56DF8],
             hook: TreeHook::Fill(0x190),
             notice: None,
+        }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x2F50168, slot: 0x178, slot2: Some(0x130), none: 0x1AC47F0, class2: Some((0x2F5D780, 0x130)) }),
+            start: None,
+            lone_wolf: Some(LoneWolf::Jump(0x168BDC2, 0x168BDA2)),
+            network: Some(Network { manager: 0x46D8F80, home: Home::Function(0xCD46C0), params: 0xB78D70, start: 0xD439C0, release: Some(0xB85700), old: true, result: true }),
+            flows: None,
         }),
     },
     Build {
@@ -1539,6 +1681,13 @@ pub static BUILDS: &[Build] = &[
             hook: TreeHook::Fill(0x190),
             notice: None,
         }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x2A396E8, slot: 0x178, slot2: Some(0x130), none: 0x18E510, class2: Some((0x2A39A18, 0x130)) }),
+            start: None,
+            lone_wolf: Some(LoneWolf::Jump(0x14F1576, 0x14F1578)),
+            network: Some(Network { manager: 0x43BC5C8, home: Home::Function(0xAD6DC0), params: 0x993770, start: 0xB3FB50, release: Some(0x99F810), old: true, result: true }),
+            flows: None,
+        }),
     },
     Build {
         image_size: Y1S4,
@@ -1561,6 +1710,13 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x289A250, 0x2899AA0, 0x28941F0, 0x2899FF0],
             hook: TreeHook::Builder(0x12AFD30),
             notice: None,
+        }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x2892070, slot: 0x120, slot2: None, none: 0x1D04450, class2: Some((0x2892370, 0x120)) }),
+            start: Some(Start::Local { at: 0xD7AFB3, kind: 0xE10, to: 0xD7B024, mode: Register::Rbx }),
+            lone_wolf: Some(LoneWolf::NotEqual(0x12F04DC)),
+            network: Some(Network { manager: 0x39FC520, home: Home::Function(0x9CE690), params: 0x986810, start: 0xA357C0, release: Some(0x991FD0), old: true, result: true }),
+            flows: None,
         }),
     },
     Build {
@@ -1585,6 +1741,13 @@ pub static BUILDS: &[Build] = &[
             hook: TreeHook::Builder(0x119CEE0),
             notice: None,
         }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x26BDDF0, slot: 0x120, slot2: None, none: 0x175C610, class2: Some((0x26BE0F0, 0x120)) }),
+            start: Some(Start::Local { at: 0xCECAA3, kind: 0xDE8, to: 0xCECB14, mode: Register::Rbx }),
+            lone_wolf: Some(LoneWolf::NotEqual(0x11E6C7B)),
+            network: Some(Network { manager: 0x60CD358, home: Home::Function(0x9A45F0), params: 0x85DA50, start: 0xA0E0B0, release: Some(0x868B90), old: true, result: true }),
+            flows: None,
+        }),
     },
     Build {
         image_size: Y1S2,
@@ -1607,6 +1770,13 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x26B6160, 0x26BAC80, 0x26BA5E0, 0x26B95C0],
             hook: TreeHook::Builder(0x11B3790),
             notice: None,
+        }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x26BA7D0, slot: 0x120, slot2: None, none: 0x6E2F50, class2: Some((0x26BAA70, 0x120)) }),
+            start: Some(Start::Local { at: 0xC9D952, kind: 0xDC0, to: 0xC9D9C4, mode: Register::R14 }),
+            lone_wolf: Some(LoneWolf::NotEqual(0x11E8482)),
+            network: Some(Network { manager: 0x608D3B0, home: Home::Function(0x97BAA0), params: 0x933210, start: 0x9D7B60, release: Some(0x93E650), old: true, result: true }),
+            flows: None,
         }),
     },
     Build {
@@ -1631,6 +1801,13 @@ pub static BUILDS: &[Build] = &[
             hook: TreeHook::Builder(0x111EBD0),
             notice: None,
         }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x25C1060, slot: 0x120, slot2: None, none: 0x10778E0, class2: Some((0x25C1310, 0x120)) }),
+            start: Some(Start::Local { at: 0xCD3092, kind: 0xDB8, to: 0xCD3104, mode: Register::R14 }),
+            lone_wolf: Some(LoneWolf::NotEqual(0x1147D99)),
+            network: Some(Network { manager: 0x6438AF8, home: Home::Function(0x9E6D10), params: 0x8C4450, start: 0xA40CF0, release: Some(0x8CE5B0), old: true, result: true }),
+            flows: None,
+        }),
     },
     Build {
         image_size: Y1S0,
@@ -1653,6 +1830,13 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x25845F0, 0x25856B0, 0x2584FF0, 0x2583D70],
             hook: TreeHook::Builder(0x10F3D10),
             notice: None,
+        }),
+        hunt: Some(Hunt {
+            unlock: Some(Unlock { class: 0x25851F0, slot: 0x128, slot2: None, none: 0x8E9D10, class2: Some((0x25854A0, 0x128)) }),
+            start: Some(Start::Local { at: 0xCC6552, kind: 0xDA0, to: 0xCC65C4, mode: Register::R14 }),
+            lone_wolf: Some(LoneWolf::NotEqual(0x111BF09)),
+            network: Some(Network { manager: 0x61BBF28, home: Home::Function(0x9E5F90), params: 0x99E8D0, start: 0xA3FD60, release: Some(0x9A9CC0), old: true, result: true }),
+            flows: None,
         }),
     },
 ];

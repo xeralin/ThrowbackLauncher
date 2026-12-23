@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows_sys::Win32::System::Threading::Sleep;
 
-use super::builds::Flash;
+use super::builds::{Flash, Start};
 use super::{at, context, mem, ticks};
 
 const AWAY: f32 = 400_000.0;
@@ -125,6 +125,11 @@ impl Node {
         mem::read(self.0 + Y)
     }
 
+    fn away(self) {
+        mem::write(self.0 + Y, AWAY);
+        mem::set(self.0 + FLAGS, DIRTY);
+    }
+
     fn fit(self) -> Option<()> {
         let back = self.child("back")?;
         let list = self.link(PARENT).child("list")?;
@@ -147,6 +152,29 @@ impl Node {
         }
         Some(())
     }
+}
+
+fn type_switch(list: Node) -> Option<()> {
+    let page = list.link(PARENT).link(PARENT);
+    let widgets = page
+        .live()
+        .then(|| page.child("widgetContainer"))
+        .flatten()?;
+    let inner = widgets.link(CHILD);
+    let sort = (inner.0 != 0 && inner.live())
+        .then(|| inner.child("sortContainer"))
+        .flatten()?;
+    if sort.children(8).count() == 2 && widgets.y()? != AWAY {
+        widgets.away();
+    }
+    Some(())
+}
+
+fn type_switched() -> bool {
+    context().build.hunt.as_ref().is_some_and(|hunt| {
+        hunt.unlock.is_some()
+            && (hunt.lone_wolf.is_some() || matches!(hunt.start, Some(Start::Request { .. })))
+    })
 }
 
 #[derive(Default)]
@@ -183,7 +211,14 @@ impl Walk {
         let off = OFF
             .iter()
             .any(|(wanted, parent)| name.is(wanted) && above.is(parent));
-        if tile.is_none() && !tab && !off {
+        let list = name.is("ui_container") && above.is("pageList") && node.link(CHILD).live();
+        if tile.is_none() && !tab && !off && !list {
+            return;
+        }
+        if list {
+            if type_switched() {
+                type_switch(node);
+            }
             return;
         }
         if let Some(index) = tile {

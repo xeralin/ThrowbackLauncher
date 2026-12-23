@@ -94,6 +94,7 @@ impl State {
                 && element.is(pages.element)
                 && cards::play_tiles(&kids) == Some(true)
             {
+                super::play_page();
                 break;
             }
             if (3..=6).contains(&kids.len())

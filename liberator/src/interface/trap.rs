@@ -88,12 +88,20 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
 }
 
 unsafe fn reached(address: u64, context: &mut CONTEXT) -> bool {
-    if ADDRESSES[0].load(Ordering::Relaxed) != address {
+    let Some(index) = ADDRESSES
+        .iter()
+        .position(|at| at.load(Ordering::Relaxed) == address)
+    else {
         return false;
-    }
+    };
     context.Dr6 = 0;
-    after_return(context);
-    context.EFlags |= RESUME;
+    let returns = index == 0;
+    if returns {
+        after_return(context);
+    }
+    if returns || super::reached(address, context) {
+        context.EFlags |= RESUME;
+    }
     true
 }
 

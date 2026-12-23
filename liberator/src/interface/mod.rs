@@ -4,6 +4,7 @@ mod element;
 mod flash;
 mod gear;
 mod home;
+mod hunt;
 mod mem;
 mod step;
 mod topbar;
@@ -16,13 +17,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{
     CreateThread, GetCurrentThread, SetThreadPriority, Sleep, THREAD_PRIORITY_BELOW_NORMAL,
 };
 
-use builds::{Build, Pages, TreeHook, BUILDS};
+use builds::{Build, LoneWolf, Pages, Start, TreeHook, BUILDS};
 
 pub(crate) struct Context {
     pub base: u64,
@@ -31,6 +33,8 @@ pub(crate) struct Context {
 
 static CONTEXT: OnceLock<Context> = OnceLock::new();
 static MENU_UP: AtomicU32 = AtomicU32::new(0);
+static PLAY_PAGE: AtomicU32 = AtomicU32::new(0);
+
 pub(crate) fn context() -> &'static Context {
     CONTEXT.get().unwrap()
 }
@@ -56,6 +60,10 @@ pub(crate) fn menu_up() {
     let _ = MENU_UP.compare_exchange(0, ticks().max(1), Ordering::Relaxed, Ordering::Relaxed);
 }
 
+pub(crate) fn play_page() {
+    let _ = PLAY_PAGE.compare_exchange(0, ticks().max(1), Ordering::Relaxed, Ordering::Relaxed);
+}
+
 fn since(mark: &AtomicU32) -> Option<u32> {
     match mark.load(Ordering::Relaxed) {
         0 => None,
@@ -65,6 +73,10 @@ fn since(mark: &AtomicU32) -> Option<u32> {
 
 pub(crate) fn menu_since() -> Option<u32> {
     since(&MENU_UP)
+}
+
+pub(crate) fn play_page_since() -> Option<u32> {
+    since(&PLAY_PAGE)
 }
 
 pub(crate) fn quiet(work: impl FnOnce()) {
@@ -138,15 +150,49 @@ fn unpacked(pages: &Pages) -> bool {
     false
 }
 
-fn watch_pages(build: &'static Build) {
+fn breakpoints(build: &Build) {
+    let start = build.hunt.as_ref().and_then(|hunt| hunt.start.as_ref());
+    let lone_wolf = build.hunt.as_ref().and_then(|hunt| hunt.lone_wolf.as_ref());
+    if let Some(start) = start {
+        trap::set(1, at(start_at(start)));
+    }
+    if let Some(lone_wolf) = lone_wolf {
+        trap::set(3, at(lone_wolf_at(lone_wolf)));
+    }
     trap::arm_others();
+}
+
+fn lone_wolf_at(lone_wolf: &LoneWolf) -> u32 {
+    match *lone_wolf {
+        LoneWolf::Jump(at, _) | LoneWolf::NotEqual(at) => at,
+    }
+}
+
+fn start_at(start: &Start) -> u32 {
+    match *start {
+        Start::Request { at, .. }
+        | Start::Session { at, .. }
+        | Start::Card { at, .. }
+        | Start::Local { at, .. } => at,
+    }
+}
+
+fn housekeep() {
+    hunt::unlock();
+    hunt::flows();
+    hunt::network();
+    tree::apply(false);
+}
+
+fn watch_pages(build: &'static Build) {
+    breakpoints(build);
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
     if build.flash.is_some() {
         spawn(flash::walk);
     }
     loop {
         unsafe { Sleep(500) };
-        tree::apply(false);
+        housekeep();
     }
 }
 
@@ -167,7 +213,8 @@ fn watch_flash(build: &'static Build) {
         }
         None => {}
     }
-    trap::arm_others();
+    hunt::unlock();
+    breakpoints(build);
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
     spawn(flash::walk);
     let mut tick = 0u32;
@@ -175,7 +222,7 @@ fn watch_flash(build: &'static Build) {
         tick = tick.wrapping_add(1);
         unsafe { Sleep(30) };
         if tick.is_multiple_of(8) {
-            tree::apply(false);
+            housekeep();
             if !filled && matches!(hook, Some(TreeHook::Fill(_))) {
                 filled = tree::setup().is_some();
             }
@@ -184,6 +231,21 @@ fn watch_flash(build: &'static Build) {
         if alive > 0 {
             menu_up();
         }
+    }
+}
+
+unsafe fn reached(address: u64, context: &mut CONTEXT) -> bool {
+    let build = self::context().build;
+    let hunt = build.hunt.as_ref();
+    if let Some(lone_wolf) = hunt
+        .and_then(|hunt| hunt.lone_wolf.as_ref())
+        .filter(|&lone_wolf| address == at(lone_wolf_at(lone_wolf)))
+    {
+        return hunt::lone_wolf(lone_wolf, context);
+    }
+    match hunt.and_then(|hunt| hunt.start.as_ref()) {
+        Some(start) if address == at(start_at(start)) => hunt::start(start, context),
+        _ => true,
     }
 }
 
