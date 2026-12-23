@@ -21,8 +21,8 @@ use backend::env::{APP_NAME, DIR_NAME, IS_WINDOWS, Paths, RELAUNCH_ARG, UNINSTAL
 use backend::instance::Lock;
 use backend::settings::Settings;
 use gpui::{
-    App, AppContext, Global, Pixels, Task, TextRenderingMode, TitlebarOptions, Window,
-    WindowBounds, WindowDecorations, WindowOptions, px, size,
+    App, AppContext, CursorHideMode, Global, Pixels, Task, TextRenderingMode, TitlebarOptions,
+    Window, WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
 
 const RELAUNCH_WAIT: Duration = Duration::from_secs(30);
@@ -39,6 +39,7 @@ impl Global for Closed {}
 fn init(cx: &mut App) {
     assets::load_fonts(cx);
     cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
+    cx.set_cursor_hide_mode(CursorHideMode::OnTyping);
     cx.set_global(ui::theme::Theme::for_action(ui::theme::BRAND));
     ui::init(cx);
 }
