@@ -1,0 +1,191 @@
+use windows_sys::Win32::System::Threading::Sleep;
+
+use super::builds::Flash;
+use super::{at, context, mem, ticks};
+
+const AWAY: f32 = 400_000.0;
+const NEXT: u64 = 0x18;
+const CHILD: u64 = 0x20;
+const NAME: u64 = 0x90;
+const Y: u64 = 0xD8;
+const SCRIPT: u64 = 0x38;
+const DISPLAY: u64 = 0x80;
+const FLAGS: u64 = 0x1B4;
+const SHOWN: u32 = 0x10;
+const DIRTY: u32 = 9;
+const FAST_MS: u32 = 300;
+const DEPTH: u32 = 16;
+const NODES: u32 = 20_000;
+
+pub const TILES: [&str; 8] = [
+    "NewsTile",
+    "LootBagsTile",
+    "BoostersTile",
+    "ChallengesTile",
+    "UbiClubTile",
+    "HubNotificationsTile",
+    "BattlePassTile",
+    "HubEventButton",
+];
+const OFF: [(&str, &str); 15] = [
+    ("friendstoggle", "friendCtner"),
+    ("__id0_", "friendCtner"),
+    ("uplay", "root1"),
+    ("offlineTxt", "friendCtner"),
+    ("offlineIcon", "friendCtner"),
+    ("clearanceBackground", "friendCtner"),
+    ("clearence", "friendCtner"),
+    ("rankIcon", "friendCtner"),
+    ("walletContainer", "header"),
+    ("friendstoggle", "header"),
+    ("offlineTxt", "header"),
+    ("offlineIcon", "header"),
+    ("clearanceProgressBar", "header"),
+    ("partyBtnOver", "header"),
+    ("instance8", "header"),
+];
+
+fn flash() -> &'static Flash {
+    context().build.flash.as_ref().unwrap()
+}
+
+#[derive(Default)]
+struct Name {
+    bytes: [u8; 24],
+    len: usize,
+}
+
+impl Name {
+    fn is(&self, name: &str) -> bool {
+        self.bytes[..self.len] == *name.as_bytes()
+    }
+
+    fn tab(&self) -> Option<usize> {
+        let digit = self.bytes[3];
+        let tab = self.len == 4 && self.bytes.starts_with(b"Tab") && (b'0'..=b'7').contains(&digit);
+        tab.then(|| usize::from(digit - b'0'))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Node(u64);
+
+impl Node {
+    fn live(self) -> bool {
+        mem::plausible(self.0) && mem::read::<u64>(self.0) == Some(at(flash().node))
+    }
+
+    fn link(self, offset: u64) -> Node {
+        Node(mem::read(self.0 + offset).unwrap_or(0))
+    }
+
+    fn name(self) -> Option<Name> {
+        let string = mem::pointer(self.0 + NAME)?;
+        if mem::read::<u64>(string)? != at(flash().string) {
+            return None;
+        }
+        let buffer = mem::read::<u64>(string + 0x10)?;
+        let len = mem::read::<u32>(string + 0x20)? as usize;
+        let mut bytes = [0; 24];
+        let read = mem::plausible(buffer & !7)
+            && len <= bytes.len()
+            && mem::copy(buffer, &mut bytes[..len]);
+        read.then_some(Name { bytes, len })
+    }
+
+    fn children(self, most: usize) -> impl Iterator<Item = Node> {
+        let mut next = self.link(CHILD);
+        core::iter::from_fn(move || {
+            let child = next;
+            (child.0 != 0 && child.live()).then(|| {
+                next = child.link(NEXT);
+                child
+            })
+        })
+        .take(most)
+    }
+
+    fn y(self) -> Option<f32> {
+        mem::read(self.0 + Y)
+    }
+}
+
+#[derive(Default)]
+struct Walk {
+    nodes: u32,
+}
+
+impl Walk {
+    fn below(&mut self, node: Node, name: &Name, depth: u32) {
+        for child in node.children(256) {
+            self.nodes += 1;
+            if self.nodes > NODES {
+                return;
+            }
+            let own = child.name().unwrap_or_default();
+            self.keep(child, &own, name);
+            if depth < DEPTH {
+                self.below(child, &own, depth + 1);
+            }
+        }
+    }
+
+    fn keep(&mut self, node: Node, name: &Name, above: &Name) {
+        let tile = TILES.iter().any(|tile| name.is(tile));
+        let tab = above.is("tabContainer")
+            && name
+                .tab()
+                .is_some_and(|index| flash().tabs_off >> index & 1 == 1);
+        let off = OFF
+            .iter()
+            .any(|(wanted, parent)| name.is(wanted) && above.is(parent));
+        if !tile && !tab && !off {
+            return;
+        }
+        let away = !tile && node.y() != Some(AWAY);
+        let hide = (off || tile)
+            && mem::read::<u32>(node.0 + FLAGS).is_some_and(|flags| flags & SHOWN != 0);
+        if away || hide {
+            if away {
+                mem::write(node.0 + Y, AWAY);
+            }
+            if hide {
+                mem::clear(node.0 + FLAGS, SHOWN);
+            }
+            mem::set(node.0 + FLAGS, DIRTY);
+        }
+    }
+}
+
+fn roots() -> impl Iterator<Item = Node> {
+    let objects = at(flash().objects);
+    let capacity = mem::read::<u32>(objects + 4).unwrap_or(0).min(1024);
+    let slots = mem::read::<u64>(objects + 8).unwrap_or(0);
+    (0..u64::from(capacity)).filter_map(move |index| {
+        let movie = mem::pointer(slots + 8 * index)?;
+        if mem::read::<u64>(movie)? != at(flash().movie) {
+            return None;
+        }
+        let script = mem::pointer(movie + SCRIPT)?;
+        mem::pointer(script + DISPLAY).map(Node)
+    })
+}
+
+pub fn walk() {
+    let (mut nodes, mut changed) = (0, 0u32);
+    loop {
+        let mut walk = Walk::default();
+        for root in roots() {
+            if let Some(name) = root.name().filter(|name| root.live() && name.is("root1")) {
+                walk.below(root, &name, 0);
+            }
+        }
+        let now = ticks();
+        if walk.nodes != nodes {
+            nodes = walk.nodes;
+            changed = now;
+        }
+        let fast = now.wrapping_sub(changed) < FAST_MS;
+        unsafe { Sleep(if fast { 1 } else { 8 }) };
+    }
+}
