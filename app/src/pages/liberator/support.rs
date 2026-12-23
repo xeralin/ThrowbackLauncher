@@ -1,20 +1,27 @@
 use crate::ui::px;
+use backend::settings::Flag;
 use gpui::{
-    div, prelude::FluentBuilder, Context, Div, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window,
+    Context, Div, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder,
 };
 
-use super::{column_item, Mark};
-use crate::data::liberator_builds::{years, SeasonRow};
+use super::{Mark, column_item};
+use crate::data::liberator_builds::{SeasonRow, years};
+use crate::model::Launcher;
 use crate::ui::kit::{box_text, code_chip, panel, table_cell};
-use crate::ui::prose::{inline, step_box, steps, STEP};
+use crate::ui::prose::{STEP, inline, step_box, steps};
 use crate::ui::scroll::scroll;
-use crate::ui::theme::{Typeface, FONT_BODY, REM, TEXT_MUTED};
+use crate::ui::switch::switch;
+use crate::ui::theme::{FONT_BODY, REM, TEXT_MUTED, Typeface};
 
 const GUIDE: [&str; 3] = [
     "Create a local custom game",
     "Select the game mode in the **Playlist** tab",
     "For any PvE mode, make sure all players are on the **blue team**, then start the match",
+];
+const TOGGLES: [(Flag, &str); 2] = [
+    (Flag::EventBackgrounds, "Event backgrounds"),
+    (Flag::AccentSync, "Accent sync"),
 ];
 const GAP: f32 = 16.;
 const BELOW: f32 = 20.;
@@ -83,6 +90,37 @@ impl Render for Support {
                 inline(("guide", index), step, STEP, window, cx).into_any_element()
             })
             .collect();
+        let launcher = Launcher::handle(cx);
+        let toggles = TOGGLES.map(|(flag, name)| {
+            let checked = launcher.read(cx).settings.flag(flag);
+            let launcher = launcher.clone();
+            let control = switch(
+                name,
+                checked,
+                move |value, _, cx| {
+                    launcher.update(cx, |launcher, cx| {
+                        launcher.settings.set_flag(flag, value, cx)
+                    });
+                },
+                window,
+                cx,
+            );
+            step_box()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(GAP))
+                .child(name)
+                .child(control)
+        });
+        let side = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .max_w(px(280.))
+            .mb(px(BELOW))
+            .child(step_box().child(steps(guide)))
+            .children(toggles);
         let content = div()
             .flex()
             .flex_wrap()
@@ -98,7 +136,7 @@ impl Render for Support {
                     .child(list)
                     .child(tables),
             )
-            .child(step_box().max_w(px(280.)).mb(px(BELOW)).child(steps(guide)));
+            .child(side);
         let area = scroll("support", window, cx);
         area.area(div().size_full().child(content))
     }

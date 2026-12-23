@@ -3,10 +3,10 @@ use std::fs;
 
 use backend::env::Paths;
 use backend::settings::Settings as Store;
-use gpui::{point, AppContext, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{AppContext, Modifiers, TestAppContext, VisualTestContext, point};
 use tempfile::TempDir;
 
-use super::modifications::{toggles, Toggle};
+use super::modifications::{Toggle, toggles};
 use super::playlist::{active_path, columns};
 use super::status::Status;
 use super::*;
@@ -385,6 +385,31 @@ fn the_switch_stops_and_starts_the_liberator(cx: &mut TestAppContext) {
     tap(cx, switch, 16.);
     assert!(enabled(cx));
     assert!(bench.paths.liberator_bin().is_file());
+}
+
+#[gpui::test]
+fn the_support_switches_flip_their_settings_both_ways(cx: &mut TestAppContext) {
+    let (bench, cx) = bench(cx, "");
+    bench.launcher.update(cx, |launcher, cx| {
+        launcher.settings.set_flag(Flag::ReduceMotion, true, cx)
+    });
+    cx.run_until_parked();
+    let flags = |cx: &mut VisualTestContext| {
+        bench.launcher.read_with(cx, |launcher, _| {
+            [Flag::EventBackgrounds, Flag::AccentSync].map(|flag| launcher.settings.flag(flag))
+        })
+    };
+    assert_eq!(flags(cx), [false, false]);
+    for (name, after) in [
+        ("Event backgrounds", [true, false]),
+        ("Accent sync", [true, true]),
+        ("Event backgrounds", [false, true]),
+        ("Accent sync", [false, false]),
+    ] {
+        click(cx, name);
+        cx.run_until_parked();
+        assert_eq!(flags(cx), after, "{name}");
+    }
 }
 
 #[gpui::test]

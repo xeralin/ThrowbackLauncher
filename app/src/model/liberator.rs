@@ -12,7 +12,7 @@ use async_channel::{Receiver, Sender};
 use backend::env::{HM_FOLDER_SUFFIX, IS_WINDOWS, NO_PROTON, Paths};
 use backend::liberator::{ensure_liberator, liberator_ready};
 use backend::log::{exit_text, fail};
-use backend::settings::{Entries, Flag};
+use backend::settings::{Color, Entries, Flag};
 use backend::steam::{Proton, ProtonEnv, list_protons, resolve_proton, running_game_env};
 use gpui::{App, AppContext, Context, EventEmitter, SharedString, Task};
 use serde::{Deserialize, Serialize};
@@ -166,6 +166,8 @@ struct Plan {
     libraries: Vec<PathBuf>,
     season_proton: Vec<(String, String)>,
     proton: String,
+    accent: Option<u32>,
+    event_backgrounds: bool,
 }
 
 type Launched = (Box<dyn Process>, TcpListener);
@@ -197,9 +199,13 @@ fn launch(host: &dyn Host, plan: &Plan) -> Result<Launched, Option<String>> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(failed)?;
     listener.set_nonblocking(true).map_err(failed)?;
     let port = listener.local_addr().map_err(failed)?.port();
+    command.arg("--runtime").arg(port.to_string());
+    if let Some(accent) = plan.accent {
+        command.arg("--accent").arg(format!("{accent:06x}"));
+    }
     command
-        .arg("--runtime")
-        .arg(port.to_string())
+        .arg("--event-backgrounds")
+        .arg(if plan.event_backgrounds { "1" } else { "0" })
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let process = host.spawn(command).map_err(failed)?;
@@ -608,6 +614,11 @@ impl Launcher {
             libraries: self.settings.roots().to_vec(),
             season_proton,
             proton,
+            accent: self
+                .settings
+                .flag(Flag::AccentSync)
+                .then(|| self.settings.color(Color::Accent)),
+            event_backgrounds: self.settings.flag(Flag::EventBackgrounds),
         };
         let launch = cx.background_spawn(async move { launch(&*host, &plan) });
         cx.spawn(async move |this, cx| {
@@ -925,8 +936,10 @@ mod tests {
     #[cfg(not(windows))]
     #[gpui::test]
     fn the_runtime_runs_under_the_proton_and_prefix_of_the_game(cx: &mut TestAppContext) {
-        let settings =
-            format!("[settings]\nproton = 'missing'\nseason_proton = {{ {KEY} = 'ge' }}\n");
+        let settings = format!(
+            "[settings]\nproton = 'missing'\nseason_proton = {{ {KEY} = 'ge' }}\n\
+             accent = '#0a84ff'\naccent_sync = true\nevent_backgrounds = true\n"
+        );
         let stage = Stage::new(cx, &settings);
         stage.start(cx, &[KEY]);
         let command = stage.host.commands.lock().unwrap()[0].clone();
@@ -942,6 +955,10 @@ mod tests {
                 target,
                 "--runtime".to_owned(),
                 command[4].clone(),
+                "--accent".to_owned(),
+                "0a84ff".to_owned(),
+                "--event-backgrounds".to_owned(),
+                "1".to_owned(),
                 format!(
                     "STEAM_COMPAT_CLIENT_INSTALL_PATH={}",
                     root.join("steam").display()
@@ -959,6 +976,15 @@ mod tests {
         stage.start(cx, &[OTHER]);
         let command = stage.host.commands.lock().unwrap()[1].clone();
         assert_eq!(command[0], "/p/proton_experimental/proton");
+    }
+
+    #[gpui::test]
+    fn by_default_the_game_keeps_its_own_accent_and_background(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx, "[settings]\n");
+        stage.start(cx, &[KEY]);
+        let command = stage.host.commands.lock().unwrap()[0].clone();
+        assert!(!command.iter().any(|arg| arg == "--accent"));
+        assert!(command.join(" ").contains("--event-backgrounds 0"));
     }
 
     #[gpui::test]

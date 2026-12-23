@@ -28,6 +28,8 @@ pub enum Flag {
     RvpnAutorun,
     BarNyan,
     MultiplayerEnabled,
+    EventBackgrounds,
+    AccentSync,
 }
 
 impl Flag {
@@ -40,6 +42,8 @@ impl Flag {
             Flag::RvpnAutorun => "rvpn_autorun",
             Flag::BarNyan => "bar_nyan",
             Flag::MultiplayerEnabled => "multiplayer_enabled",
+            Flag::EventBackgrounds => "event_backgrounds",
+            Flag::AccentSync => "accent_sync",
         }
     }
 
