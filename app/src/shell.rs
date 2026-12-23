@@ -35,15 +35,16 @@ const FAQ_URL: &str = "https://xeralin.github.io/ThrowbackFAQ/";
 const BLINK: Duration = Duration::from_secs(1);
 const TOPBAR: f32 = 52.;
 const SLIDE: Duration = Duration::from_millis(320);
-const HOP: Duration = Duration::from_millis(450);
-const HOP_HEIGHT: f32 = 6.;
 pub const ENTER: Duration = Duration::from_millis(350);
 
 type Tools = Box<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
 
-fn hop(elapsed: Duration) -> f32 {
-    let phase = (elapsed.as_secs_f32() / HOP.as_secs_f32()).fract();
-    HOP_HEIGHT * 4. * phase * (1. - phase)
+fn badge(page: Page, cx: &App) -> usize {
+    let launcher = Launcher::handle(cx).read(cx);
+    match page {
+        Page::Updates => launcher.update.pending().len(),
+        _ => 0,
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -410,20 +411,7 @@ impl Shell {
             Some(Page::Liberator) => loading_ring(window, cx),
             _ => None,
         };
-        let updates = match target {
-            Some(Page::Updates) => Launcher::handle(cx).read(cx).update.pending().len(),
-            _ => 0,
-        };
-        let hopping = updates > 0
-            && self.page != Page::Updates
-            && window.is_window_active()
-            && !cx.reduce_motion();
-        let lift = if hopping {
-            window.request_animation_frame();
-            hop(motion::clock("updates-hop", window, cx))
-        } else {
-            0.
-        };
+        let count = target.map_or(0, |target| badge(target, cx));
         let shift = if cx.reduce_motion() { 0. } else { 4. };
         let current = target == Some(self.page);
         let chosen = if current { 1. } else { 0. };
@@ -448,17 +436,22 @@ impl Shell {
             .cursor_pointer()
             .face(FONT_BODY_MEDIUM, 0.9 * REM)
             .child(target.map_or("FAQ", Page::label))
-            .when(updates > 0, |link| {
-                link.child(
-                    div()
-                        .top(px(-lift))
-                        .face(FONT_DISPLAY_BOLD, 0.8 * REM)
-                        .line_height(px(0.8 * REM))
-                        .text_color(TEXT.solid())
-                        .child(updates.to_string()),
-                )
-            })
-            .children(ring)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .when(count > 0, |side| {
+                        side.child(
+                            div()
+                                .face(FONT_DISPLAY_BOLD, 0.8 * REM)
+                                .line_height(px(0.8 * REM))
+                                .text_color(TEXT.solid())
+                                .child(count.to_string()),
+                        )
+                    })
+                    .children(ring),
+            )
             .left(px(shift * lit * (1. - chosen)))
             .bg(blend(idle, theme.action_dim, chosen))
             .text_color(
@@ -830,14 +823,6 @@ mod tests {
         { key = 'Y2S1_VelvetShell', hm = false, library = '', verify = false }, \
         { key = 'Y3S1_Chimera', hm = false, library = '', verify = false }, \
         { key = 'Y4S2_PhantomSight', hm = false, library = '', verify = false }]";
-
-    #[test]
-    fn the_update_count_keeps_hopping() {
-        let near = |elapsed, height: f32| (hop(elapsed) - height).abs() < 1e-3;
-        assert!(near(Duration::ZERO, 0.) && near(HOP / 2, HOP_HEIGHT));
-        assert!(near(HOP + HOP / 4, 0.75 * HOP_HEIGHT));
-        assert!(near(7 * HOP + HOP / 2, HOP_HEIGHT));
-    }
 
     struct Bench {
         _dir: TempDir,
