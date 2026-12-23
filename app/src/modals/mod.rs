@@ -389,7 +389,7 @@ impl Modals {
         let proceed = window.handler_for(&this, |this, window, cx| {
             this.answer_space(true, window, cx)
         });
-        let ask = format!("Free up `{shortfall} GB` with Shears or pick a different library.");
+        let ask = format!("Free up `{shortfall} GB` or pick a different library.");
         let body = inline("space-ask", &ask, BODY, window, cx);
         let sheet = self.space.modal.sheet(body).title("Not enough disk space");
         let sheet = sheet.confirm("Download anyway", false, proceed, cancel);
