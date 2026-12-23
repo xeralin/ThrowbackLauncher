@@ -5,8 +5,8 @@ use crate::ui::{frame, px};
 use backend::cheatengine::CheatEngineStatus;
 use backend::shears::{Kind, Scan};
 use gpui::{
-    App, Context, Deferred, Entity, InteractiveElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    App, Context, Deferred, Entity, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::SeasonPage;
@@ -349,7 +349,7 @@ impl SeasonPage {
             editions.any(|edition| edition.key != self.season.key)
         });
         if outcome.is_ok() && !other && others && shell::page(cx) == Some(Page::Home) {
-            shell::close_season(window, cx);
+            shell::close_season(cx);
         }
     }
 
@@ -567,13 +567,13 @@ impl SeasonPage {
         let mut list = div().flex().flex_col().gap(px(8.));
         for (index, cut) in cuts(&self.scan).into_iter().enumerate() {
             let kind = cut.kind;
-            let remove = icon_button(("season-cut", index), REMOVE, window, cx)
-                .when(index == 0, |remove| remove.track_focus(&self.cut))
-                .on_click(cx.listener(move |page, _, _, cx| {
+            let remove = icon_button(("season-cut", index), REMOVE, window, cx).on_click(
+                cx.listener(move |page, _, _, cx| {
                     let key = page.season.key.clone();
                     page.launcher
                         .update(cx, |launcher, cx| launcher.cut_season(&key, kind, cx));
-                }));
+                }),
+            );
             list = list.child(
                 list_row().child(truncate(cut.label)).child(
                     div()
@@ -802,7 +802,7 @@ mod tests {
 
     use super::super::manage::Act;
     use super::*;
-    use crate::ui::testing::press;
+    use crate::ui::testing::{click, press};
 
     #[test]
     fn cuts_list_videos_events_and_every_texture_tier_but_the_last() {
@@ -922,7 +922,7 @@ mod tests {
                 (asking, listing, page.modal.is_open())
             })
         };
-        press(cx, "tab enter");
+        click(cx, "Reset");
         draw(cx);
         assert_eq!(shown(cx), (true, false, true));
         press(cx, "escape");

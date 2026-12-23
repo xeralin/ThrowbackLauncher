@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use crate::ui::{Bound, px};
 use gpui::{
-    App, AppContext, ClickEvent, Context, Div, ElementId, Entity, InteractiveElement, KeyDownEvent,
+    App, AppContext, ClickEvent, Context, Div, ElementId, Entity, InteractiveElement,
     ParentElement, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder,
 };
@@ -13,7 +13,6 @@ use crate::ui::icon::{CHEVRON_LEFT, CHEVRON_RIGHT};
 use crate::ui::input::{Hooks, TextInput};
 use crate::ui::kit::{disable, field};
 use crate::ui::motion::sub;
-use crate::ui::scroll::reveal;
 use crate::ui::theme::{BORDER, CH, Theme};
 
 pub struct Stepper {
@@ -46,7 +45,6 @@ impl Steps {
         &self,
         input: &mut TextInput,
         delta: i32,
-        refocus: bool,
         window: &mut Window,
         cx: &mut Context<TextInput>,
     ) {
@@ -55,9 +53,6 @@ impl Steps {
             .saturating_add_signed(delta)
             .clamp(self.min, self.max);
         input.set_text(&self.commit(next, window, cx), cx);
-        if refocus && (next <= self.min || next >= self.max) {
-            window.focus(input.focus_handle(), cx);
-        }
     }
 }
 
@@ -116,14 +111,10 @@ impl Stepper {
         };
         let nudge = |delta: i32| {
             let (steps, input) = (steps.clone(), self.input.clone());
-            move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
-                let keyboard = matches!(event, ClickEvent::Keyboard(_));
-                input.update(cx, |input, cx| {
-                    steps.step(input, delta, keyboard, window, cx);
-                });
+            move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                input.update(cx, |input, cx| steps.step(input, delta, window, cx));
             }
         };
-        let (keys, input) = (steps.clone(), self.input.clone());
         let id = id.into();
         let less = stepper_button(sub(&id, "less"), CHEVRON_LEFT, window, cx);
         let more = stepper_button(sub(&id, "more"), CHEVRON_RIGHT, window, cx);
@@ -132,24 +123,7 @@ impl Stepper {
             .flex_none()
             .border_color(edge.solid())
             .child(less.on_click(nudge(-1)).when(current <= min, disable))
-            .child(
-                div()
-                    .w(px(3.5 * CH))
-                    .h_full()
-                    .map(reveal)
-                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
-                        let delta = match event.keystroke.key.as_str() {
-                            "up" => 1,
-                            "down" => -1,
-                            _ => return,
-                        };
-                        cx.stop_propagation();
-                        input.update(cx, |input, cx| {
-                            keys.step(input, delta, false, window, cx);
-                        });
-                    })
-                    .child(self.input.clone()),
-            )
+            .child(div().w(px(3.5 * CH)).h_full().child(self.input.clone()))
             .child(more.on_click(nudge(1)).when(current >= max, disable))
     }
 }
@@ -164,15 +138,9 @@ pub fn level_stepper(
 ) -> Stateful<Div> {
     let id = id.into();
     let index = levels.iter().position(|level| *level == value);
-    let focus = window
-        .use_keyed_state(id.clone(), cx, |_, cx| {
-            [(); 2].map(|_| cx.focus_handle().tab_index(0).tab_stop(true))
-        })
-        .read(cx)
-        .clone();
     let nudge = |forward: bool| {
-        let (on_commit, focus) = (on_commit.clone(), focus.clone());
-        move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
+        let on_commit = on_commit.clone();
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             let Some(next) = index.and_then(|index| {
                 if forward {
                     index.checked_add(1)
@@ -186,13 +154,6 @@ pub fn level_stepper(
                 return;
             };
             on_commit(*level, window, cx);
-            if matches!(event, ClickEvent::Keyboard(_)) {
-                if next == 0 {
-                    window.focus(&focus[1], cx);
-                } else if next + 1 == levels.len() {
-                    window.focus(&focus[0], cx);
-                }
-            }
         }
     };
     let first = index.is_none_or(|index| index == 0);
@@ -202,11 +163,7 @@ pub fn level_stepper(
     field()
         .id(id)
         .flex_none()
-        .child(
-            less.track_focus(&focus[0].clone().tab_stop(!first))
-                .on_click(nudge(false))
-                .when(first, disable),
-        )
+        .child(less.on_click(nudge(false)).when(first, disable))
         .child(
             div()
                 .flex()
@@ -214,21 +171,23 @@ pub fn level_stepper(
                 .w(px(5. * CH))
                 .child(format!("{value}%")),
         )
-        .child(
-            more.track_focus(&focus[1].clone().tab_stop(!last))
-                .on_click(nudge(true))
-                .when(last, disable),
-        )
+        .child(more.on_click(nudge(true)).when(last, disable))
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
 
-    use gpui::{IntoElement, Render, TestAppContext, VisualTestContext};
+    use gpui::{IntoElement, Modifiers, Point, Render, TestAppContext, VisualTestContext, point};
 
     use super::*;
-    use crate::ui::testing::{mount, press};
+    use crate::ui::testing::mount;
+
+    const LESS: f32 = 11.;
+
+    fn at(x: f32) -> Point<gpui::Pixels> {
+        point(px(x), px(16.))
+    }
 
     struct Probe {
         stepper: Stepper,
@@ -291,10 +250,20 @@ mod tests {
         }
     }
 
+    impl Bench<'_> {
+        fn click(&mut self, x: f32) {
+            self.cx.simulate_click(at(x), Modifiers::default());
+        }
+    }
+
+    const MORE: f32 = 1. + 20. + 3.5 * CH + 10.;
+
     #[gpui::test]
-    fn arrows_step_and_commit(cx: &mut TestAppContext) {
+    fn buttons_step_and_commit(cx: &mut TestAppContext) {
         let mut bench = bench(25, cx);
-        bench.cx.simulate_keystrokes("up up down");
+        bench.click(MORE);
+        bench.click(MORE);
+        bench.click(LESS);
         assert_eq!(*bench.commits.borrow(), [26, 27, 26]);
         assert_eq!(bench.draft(), "26");
     }
@@ -331,7 +300,9 @@ mod tests {
     #[gpui::test]
     fn steps_stop_at_the_bounds(cx: &mut TestAppContext) {
         let mut bench = bench(99, cx);
-        bench.cx.simulate_keystrokes("up up up");
+        bench.click(MORE);
+        bench.click(MORE);
+        bench.click(MORE);
         assert_eq!(*bench.commits.borrow(), [100]);
         assert_eq!(bench.draft(), "100");
     }
@@ -356,11 +327,17 @@ mod tests {
             )
             .into_any_element()
         });
-        press(cx, "tab enter");
+        let more = 1. + 20. + 5. * CH + 10.;
+        let click =
+            |x: f32, cx: &mut VisualTestContext| cx.simulate_click(at(x), Modifiers::default());
+        click(LESS, cx);
         assert_eq!(*value.borrow(), 75);
-        press(cx, "enter enter");
+        click(LESS, cx);
+        assert_eq!(*value.borrow(), 75);
+        click(more, cx);
+        click(more, cx);
         assert_eq!(*value.borrow(), 125);
-        press(cx, "enter");
-        assert_eq!(*value.borrow(), 100);
+        click(more, cx);
+        assert_eq!(*value.borrow(), 125);
     }
 }

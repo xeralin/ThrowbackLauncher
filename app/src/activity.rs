@@ -2,8 +2,8 @@ use crate::ui::px;
 use backend::manifest::season_entry;
 use gpui::{
     App, AppContext, Context, Div, DragMoveEvent, ElementId, Entity, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, RetainAllImageCache, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder,
+    IntoElement, ParentElement, Pixels, Render, RetainAllImageCache, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder,
 };
 
 use crate::assets::HEATED_METAL_ART;
@@ -13,7 +13,7 @@ use crate::shell;
 use crate::ui::glow::Highlight;
 use crate::ui::icon::{CANCEL, PAUSE, PLAY, icon};
 use crate::ui::key_art::key_art;
-use crate::ui::kit::{focus_ring_inside, truncate};
+use crate::ui::kit::truncate;
 use crate::ui::motion::{self, EASE_IN_OUT, FAST, SLOW, sub};
 use crate::ui::scroll::scroll;
 use crate::ui::theme::{
@@ -79,18 +79,14 @@ fn moved(queue: &[Edition], from: usize, to: usize) -> Option<Vec<Edition>> {
     Some(order)
 }
 
-fn shift(
-    edition: &Edition,
-    target: impl FnOnce(&[Edition], usize) -> Option<usize>,
-    cx: &mut App,
-) -> Option<usize> {
+fn shift(edition: &Edition, onto: &Edition, cx: &mut App) -> Option<()> {
     let launcher = Launcher::handle(cx);
     let queue: Vec<Edition> = launcher.read(cx).download.queue().collect();
     let from = queue.iter().position(|entry| entry == edition)?;
-    let to = target(&queue, from)?;
+    let to = queue.iter().position(|entry| entry == onto)?;
     let order = moved(&queue, from, to)?;
     launcher.update(cx, |launcher, cx| launcher.reorder_queue(&order, cx));
-    Some(queue.len() - 1 - to)
+    Some(())
 }
 
 struct Activity {
@@ -134,8 +130,6 @@ impl Activity {
                 .rounded(px(CORNER))
                 .cursor_pointer()
                 .occlude()
-                .tab_index(0)
-                .focus_visible(focus_ring_inside)
                 .on_click(move |_, _, cx| {
                     launcher.update(cx, |launcher, cx| control.run(&held, launcher, cx))
                 })
@@ -177,8 +171,6 @@ impl Activity {
                     .inset_0()
                     .rounded(px(CORNER))
                     .cursor_pointer()
-                    .tab_index(0)
-                    .focus_visible(focus_ring_inside)
                     .on_click(move |_, window, cx| shell::open_season(&open, hm, window, cx)),
             )
             .child(
@@ -291,35 +283,14 @@ fn queue(
             title: title.clone(),
             width: px(width - 2.),
         };
-        let (opened, stepped, passed) = (edition.clone(), edition.clone(), edition);
-        let (picked, view) = (state.clone(), list.handle().clone());
+        let (opened, passed) = (edition.clone(), edition);
+        let picked = state.clone();
         let row = entry(index + 1, title, lit)
             .id(id)
             .cursor_pointer()
             .when(held, |row| row.opacity(HELD))
-            .tab_index(0)
-            .focus_visible(focus_ring_inside)
             .map(|element| hover.follow(element))
             .on_click(move |_, window, cx| shell::open_season(&opened.key, opened.hm, window, cx))
-            .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                let keystroke = &event.keystroke;
-                let up = match keystroke.key.as_str() {
-                    "up" if keystroke.modifiers.alt => true,
-                    "down" if keystroke.modifiers.alt => false,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                let target = |_: &[Edition], from: usize| {
-                    if up {
-                        Some(from + 1)
-                    } else {
-                        from.checked_sub(1)
-                    }
-                };
-                if let Some(row) = shift(&stepped, target, cx) {
-                    view.scroll_to_item(row);
-                }
-            })
             .on_drag(ghost, move |ghost, _, _, cx| {
                 picked.update(cx, |state, cx| {
                     state.lifted = Some(ghost.edition.clone());
@@ -330,9 +301,7 @@ fn queue(
             .on_drag_move(move |event: &DragMoveEvent<Lifted>, _, cx| {
                 let lifted = event.drag(cx).edition.clone();
                 if lifted != passed && event.bounds.contains(&event.event.position) {
-                    let target =
-                        |queue: &[Edition], _| queue.iter().position(|entry| *entry == passed);
-                    shift(&lifted, target, cx);
+                    shift(&lifted, &passed, cx);
                 }
             });
         rows.push(row);

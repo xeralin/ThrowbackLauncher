@@ -4,16 +4,14 @@ use std::time::{Duration, Instant};
 
 use crate::ui::{frame, px};
 use gpui::{
-    AbsoluteLength, Anchor, AnyView, App, AppContext, AvailableSpace, Bounds, BoxShadow, Context,
-    CursorStyle, Deferred, Div, Element, ElementId, FocusHandle, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, PathBuilder,
-    Pixels, Refineable, Render, ShapedLine, SharedString, Stateful, StatefulInteractiveElement,
-    Style, StyleRefinement, Styled, TextAlign, TextRun, Window, anchored, canvas, deferred, div,
-    point, prelude::FluentBuilder, size,
+    AbsoluteLength, Anchor, AnyView, App, AppContext, AvailableSpace, Bounds, Context, CursorStyle,
+    Deferred, Div, Element, ElementId, GlobalElementId, InspectorElementId, InteractiveElement,
+    IntoElement, LayoutId, ParentElement, PathBuilder, Pixels, Refineable, Render, ShapedLine,
+    SharedString, Stateful, StatefulInteractiveElement, Style, StyleRefinement, Styled, TextAlign,
+    TextRun, Window, anchored, canvas, deferred, div, point, prelude::FluentBuilder, size,
 };
 
-use crate::ui::motion::{self, EASE, FAST, Hover, sub};
-use crate::ui::scroll::reveal;
+use crate::ui::motion::{self, EASE, FAST, Hover};
 use crate::ui::theme::{
     BORDER, FONT_BODY, FONT_DISPLAY_BOLD, FONT_MONO, NOTICE_BG, NOTICE_EDGE, NOTICE_LINK,
     NOTICE_LINK_HOVER, NOTICE_TEXT, REM, SUCCESS, SURFACE, SURFACE_2, TEXT, TEXT_LABEL, TEXT_MUTED,
@@ -27,27 +25,6 @@ pub const NAV_BREAKPOINT: f32 = 900.;
 pub const TOAST: usize = 3;
 const FADE_EDGE: f32 = 28.;
 const SAVE_CHECK: Duration = Duration::from_millis(1400);
-
-pub fn roving(id: &ElementId, count: usize, window: &mut Window, cx: &mut App) -> Vec<FocusHandle> {
-    window
-        .use_keyed_state(sub(id, "roving"), cx, |_, cx| {
-            (0..count)
-                .map(|_| cx.focus_handle().tab_index(0))
-                .collect::<Vec<_>>()
-        })
-        .read(cx)
-        .clone()
-}
-
-pub fn inner_ring() -> BoxShadow {
-    BoxShadow::new(px(0.), px(0.), TEXT.solid())
-        .spread_radius(px(2.))
-        .inset()
-}
-
-pub fn focus_ring_inside(style: StyleRefinement) -> StyleRefinement {
-    style.border_color(TEXT.solid()).shadow(vec![inner_ring()])
-}
 
 fn cover(control: &mut Stateful<Div>) -> Div {
     let border = control.style().border_widths.clone();
@@ -66,15 +43,7 @@ fn cover(control: &mut Stateful<Div>) -> Div {
 
 pub fn disable(mut control: Stateful<Div>) -> Stateful<Div> {
     let cover = cover(&mut control).cursor(CursorStyle::OperationNotAllowed);
-    control
-        .tab_stop(false)
-        .opacity(0.4)
-        .capture_key_down(|event, window, _| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                window.prevent_default();
-            }
-        })
-        .child(cover)
+    control.opacity(0.4).child(cover)
 }
 
 pub fn busy(mut control: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
@@ -375,11 +344,7 @@ pub fn note() -> Div {
 }
 
 pub fn note_link(id: impl Into<ElementId>, content: &'static str) -> Stateful<Div> {
-    note_run(content)
-        .id(id)
-        .tab_index(0)
-        .focus_visible(focus_ring_inside)
-        .map(reveal)
+    note_run(content).id(id)
 }
 
 fn note_run(content: &'static str) -> Div {
@@ -402,7 +367,7 @@ pub fn note_external(
 ) -> Stateful<Div> {
     let id = id.into();
     let hover = motion::hover(&id, FAST, window, cx);
-    external(id, note_run(content), url, &hover, window, cx)
+    external(id, note_run(content), url, &hover, window)
 }
 
 pub fn external(
@@ -411,22 +376,11 @@ pub fn external(
     url: impl Into<SharedString>,
     hover: &Hover,
     window: &mut Window,
-    cx: &mut App,
 ) -> Stateful<Div> {
     let url = url.into();
-    let focus = window
-        .use_keyed_state(sub(&id, "focus"), cx, |_, cx| {
-            cx.focus_handle().tab_index(0).tab_stop(true)
-        })
-        .read(cx)
-        .clone();
-    let previewed = hover.over || (focus.is_focused(window) && window.last_input_was_keyboard());
     link.id(id)
-        .track_focus(&focus)
-        .focus_visible(focus_ring_inside)
-        .map(reveal)
         .map(|element| hover.follow(element))
-        .when(previewed, |link| {
+        .when(hover.over, |link| {
             link.children(link_preview(url.clone(), window))
         })
         .on_click(move |_, _, cx| cx.open_url(&url))
@@ -529,7 +483,7 @@ mod tests {
     use super::*;
     use crate::ui::button::icon_button;
     use crate::ui::icon::FOLDER;
-    use crate::ui::testing::{mount, press};
+    use crate::ui::testing::mount;
 
     #[gpui::test]
     fn a_fading_label_is_as_wide_as_its_text(cx: &mut TestAppContext) {
@@ -601,7 +555,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn disabled_controls_ignore_clicks_and_keys(cx: &mut TestAppContext) {
+    fn disabled_controls_ignore_clicks(cx: &mut TestAppContext) {
         let clicks = Rc::new(RefCell::new(Vec::new()));
         let blocked = Rc::new(Cell::new(false));
         let (log, later) = (clicks.clone(), blocked.clone());
@@ -623,15 +577,14 @@ mod tests {
         cx.simulate_click(point(px(12.), px(12.)), Modifiers::default());
         assert!(clicks.borrow().is_empty());
         cx.simulate_click(point(px(36.), px(12.)), Modifiers::default());
-        press(cx, "tab enter");
-        assert_eq!(*clicks.borrow(), [1, 1]);
+        assert_eq!(*clicks.borrow(), [1]);
 
         blocked.set(true);
         cx.update(|window, cx| {
             window.refresh();
             window.draw(cx).clear(cx);
         });
-        press(cx, "enter space");
-        assert_eq!(*clicks.borrow(), [1, 1]);
+        cx.simulate_click(point(px(36.), px(12.)), Modifiers::default());
+        assert_eq!(*clicks.borrow(), [1]);
     }
 }

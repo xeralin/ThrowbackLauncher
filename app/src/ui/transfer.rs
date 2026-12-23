@@ -188,7 +188,7 @@ fn cat(
         .justify_center()
         .cursor_pointer()
         .child(picture.w(px(CAT.0 * scale)).h(px(CAT.1 * scale)));
-    external(id, frame, HOME, &hover, window, cx).on_click(|_, _, cx| cx.stop_propagation())
+    external(id, frame, HOME, &hover, window).on_click(|_, _, cx| cx.stop_propagation())
 }
 
 pub fn transfer_bar(

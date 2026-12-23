@@ -1,12 +1,10 @@
 use crate::ui::{Bound, px};
 use gpui::{
-    App, BoxShadow, Div, InteractiveElement, KeyDownEvent, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    App, Div, InteractiveElement, ParentElement, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder,
 };
 
-use crate::ui::kit::roving;
 use crate::ui::motion::{self, EASE_IN_OUT, FAST};
-use crate::ui::scroll::reveal;
 use crate::ui::theme::{BORDER, TEXT, hex};
 
 const CELL: f32 = 24.;
@@ -23,22 +21,6 @@ pub fn color_bar(
 ) -> Stateful<Div> {
     let count = colors.len();
     let chosen = colors.iter().position(|color| *color == value);
-    let stop = chosen.unwrap_or(0);
-    let handles = roving(&id.into(), count, window, cx);
-    let step = {
-        let (handles, on_select, colors) = (handles.clone(), on_select.clone(), colors.to_vec());
-        move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-            let delta = match event.keystroke.key.as_str() {
-                "right" | "down" => 1,
-                "left" | "up" => count - 1,
-                _ => return,
-            };
-            let next = (stop + delta) % count;
-            cx.stop_propagation();
-            on_select(colors[next], window, cx);
-            window.focus(&handles[next], cx);
-        }
-    };
     let mut bar = div()
         .id(id)
         .flex()
@@ -46,8 +28,7 @@ pub fn color_bar(
         .h(px(32.))
         .rounded(px(6.))
         .border_1()
-        .border_color(BORDER.solid())
-        .on_key_down(step);
+        .border_color(BORDER.solid());
     for (index, color) in colors.iter().copied().enumerate() {
         let select = on_select.clone();
         let ring = motion::transition(
@@ -69,15 +50,6 @@ pub fn color_bar(
                 .bg(hex(color).solid())
                 .border(px(RING))
                 .border_color(TEXT.alpha(ring))
-                .track_focus(&handles[index].clone().tab_stop(index == stop))
-                .map(reveal)
-                .focus_visible(|style| {
-                    style.shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), TEXT.solid())
-                            .spread_radius(px(2. * RING))
-                            .inset(),
-                    ])
-                })
                 .on_click(move |_, window, cx| select(color, window, cx)),
         );
     }
@@ -89,13 +61,13 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{IntoElement, TestAppContext};
+    use gpui::{IntoElement, Modifiers, TestAppContext, point};
 
     use super::*;
     use crate::ui::testing::mount;
 
     #[gpui::test]
-    fn arrows_rove_through_the_colors(cx: &mut TestAppContext) {
+    fn a_click_picks_the_color(cx: &mut TestAppContext) {
         let colors = [0x111111, 0x222222, 0x333333];
         let value = Rc::new(RefCell::new(0x222222));
         let shown = value.clone();
@@ -114,11 +86,9 @@ mod tests {
             )
             .into_any_element()
         });
-        cx.simulate_keystrokes("tab right");
+        cx.simulate_click(point(px(2.5 * CELL), px(16.)), Modifiers::default());
         assert_eq!(*value.borrow(), 0x333333);
-        cx.simulate_keystrokes("down");
+        cx.simulate_click(point(px(0.5 * CELL), px(16.)), Modifiers::default());
         assert_eq!(*value.borrow(), 0x111111);
-        cx.simulate_keystrokes("left up");
-        assert_eq!(*value.borrow(), 0x222222);
     }
 }

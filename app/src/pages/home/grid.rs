@@ -122,12 +122,6 @@ pub fn dropped(order: &[String], id: &str, onto: &str) -> Option<Vec<String>> {
     (from != to).then(|| shifted(order, from, to))
 }
 
-pub fn stepped(order: &[String], id: &str, delta: isize) -> Option<Vec<String>> {
-    let from = order.iter().position(|entry| entry == id)?;
-    let to = from.checked_add_signed(delta)?;
-    (to < order.len()).then(|| shifted(order, from, to))
-}
-
 pub fn merged(saved: &[String], shown: &[String]) -> Vec<String> {
     let mut queue = shown.iter();
     let mut merged: Vec<String> = saved
@@ -139,13 +133,6 @@ pub fn merged(saved: &[String], shown: &[String]) -> Vec<String> {
         .collect();
     merged.extend(queue.cloned());
     merged
-}
-
-pub fn nudged(stored: Span, (across, down): (i8, i8), columns: u8) -> Span {
-    let shown = stored.0.min(columns);
-    let column = shown.saturating_add_signed(across).clamp(1, columns);
-    let width = if column == shown { stored.0 } else { column };
-    (width, stored.1.saturating_add_signed(down).clamp(1, ROWS))
 }
 
 pub struct Resize {
@@ -296,16 +283,6 @@ mod tests {
     }
 
     #[test]
-    fn a_card_steps_one_place_and_stops_at_the_ends() {
-        let order = ids(&["a", "b", "c"]);
-        assert_eq!(stepped(&order, "a", 1).unwrap(), ["b", "a", "c"]);
-        assert_eq!(stepped(&order, "c", -1).unwrap(), ["a", "c", "b"]);
-        assert_eq!(stepped(&order, "a", -1), None);
-        assert_eq!(stepped(&order, "c", 1), None);
-        assert_eq!(stepped(&order, "gone", 1), None);
-    }
-
-    #[test]
     fn a_new_order_keeps_the_places_of_saved_ids_that_are_not_shown() {
         let saved = ids(&["a", "hidden", "b"]);
         assert_eq!(
@@ -314,19 +291,6 @@ mod tests {
         );
         assert_eq!(merged(&[], &ids(&["b", "a"])), ["b", "a"]);
         assert_eq!(merged(&saved, &[]), ["a", "hidden", "b"]);
-    }
-
-    #[test]
-    fn arrow_keys_change_a_size_within_the_grid() {
-        assert_eq!(nudged((1, 2), (1, 0), 3), (2, 2));
-        assert_eq!(nudged((3, 2), (1, 0), 3), (3, 2));
-        assert_eq!(nudged((4, 2), (1, 0), 3), (4, 2));
-        assert_eq!(nudged((4, 2), (0, 1), 3), (4, 3));
-        assert_eq!(nudged((4, 2), (-1, 0), 3), (2, 2));
-        assert_eq!(nudged((1, 1), (-1, 0), 3), (1, 1));
-        assert_eq!(nudged((1, 1), (0, -1), 3), (1, 1));
-        assert_eq!(nudged((1, 7), (0, 1), 3), (1, 7));
-        assert_eq!(nudged((2, 3), (0, 1), 3), (2, 4));
     }
 
     #[test]

@@ -13,11 +13,9 @@ use gpui::{
 use crate::ui::button::{primary, secondary};
 use crate::ui::frame;
 use crate::ui::input::{Commit, Revert};
-use crate::ui::kit::{
-    OVERLAY, busy, disable, focus_ring_inside, inner_ring, list_row, panel, truncate,
-};
+use crate::ui::kit::{OVERLAY, busy, disable, list_row, panel, truncate};
 use crate::ui::motion::{self, EASE_OUT, FAST, RISE};
-use crate::ui::scroll::{reveal, scroll};
+use crate::ui::scroll::scroll;
 use crate::ui::theme::{
     BLACK, BORDER, FONT_DISPLAY_BOLD, REM, SURFACE, TEXT, Theme, Typeface, shadow,
 };
@@ -437,7 +435,6 @@ impl Sheet<'_> {
                     confirm(window, cx);
                 })
             })
-            .map(|overlay| list.keys(overlay))
             .child(stack);
         deferred(anchored().position(area.origin).child(overlay)).with_priority(OVERLAY)
     }
@@ -463,15 +460,9 @@ pub fn picker_row(
     list_row()
         .id(id)
         .border_color(edge.solid())
-        .tab_index(0)
         .on_any_mouse_down(|_, window, _| window.prevent_default())
         .map(|element| hover.follow(element))
-        .when(selected, |row| {
-            row.shadow(vec![halo.clone()])
-                .focus_visible(|style| focus_ring_inside(style).shadow(vec![halo, inner_ring()]))
-        })
-        .when(!selected, |row| row.focus_visible(focus_ring_inside))
-        .map(reveal)
+        .when(selected, |row| row.shadow(vec![halo]))
         .child(truncate(label))
 }
 
@@ -480,11 +471,12 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
+    use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext, point};
 
     use super::*;
     use crate::ui::button::secondary;
-    use crate::ui::testing::{mount, press};
+    use crate::ui::input::{TextInput, text_field};
+    use crate::ui::testing::{click, mount, press};
 
     #[gpui::test]
     fn the_outline_dims_while_a_sheet_is_open_even_if_its_owner_is_dropped(
@@ -515,19 +507,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn focus_stays_inside_and_returns_when_escape_or_the_backdrop_closes(cx: &mut TestAppContext) {
+    fn escape_or_the_backdrop_closes_and_a_click_inside_keeps_it(cx: &mut TestAppContext) {
         let modal = Rc::new(RefCell::new(None::<Modal>));
-        let picks = Rc::new(RefCell::new(Vec::new()));
-        let (slot, log) = (modal.clone(), picks.clone());
+        let slot = modal.clone();
         let cx = mount(cx, move |window, cx| {
             let (open, close) = (slot.clone(), slot.clone());
             let mut slot = slot.borrow_mut();
             let modal = slot.get_or_insert_with(|| Modal::new(cx));
-            let rows = div().children((0..2usize).map(|index| {
-                let log = log.clone();
-                picker_row(("row", index), "Row", false, window, cx)
-                    .on_click(move |_, _, _| log.borrow_mut().push(index))
-            }));
             div()
                 .child(
                     secondary("opener", "Open", window, cx).on_click(move |_, window, cx| {
@@ -544,21 +530,17 @@ mod tests {
                         }
                         window.refresh();
                     };
-                    let sheet = modal.sheet(rows).title("Probe");
+                    let sheet = modal.sheet(div().child("Body")).title("Probe");
                     sheet.on_close(close).show(window, cx)
                 }))
                 .into_any_element()
         });
         let is_open = || modal.borrow().as_ref().is_some_and(Modal::is_open);
-        press(cx, "tab enter");
+        click(cx, "Open");
         assert!(is_open());
-        press(cx, "tab tab enter");
-        press(cx, "tab enter");
-        press(cx, "shift-tab enter");
-        assert_eq!(*picks.borrow(), [1, 0, 1]);
         press(cx, "escape");
         assert!(!is_open());
-        press(cx, "enter");
+        click(cx, "Open");
         assert!(is_open());
         let viewport = cx.update(|window, _| window.viewport_size());
         let middle = point(viewport.width / 2., viewport.height / 2.);
@@ -566,29 +548,23 @@ mod tests {
         assert!(is_open());
         cx.simulate_click(point(px(1.), px(1.)), Modifiers::default());
         assert!(!is_open());
-        press(cx, "enter");
-        assert!(is_open());
     }
 
     #[gpui::test]
-    fn a_dialog_without_controls_keeps_the_focus(cx: &mut TestAppContext) {
+    fn tab_stays_inside_an_open_dialog(cx: &mut TestAppContext) {
         let modal = Rc::new(RefCell::new(None::<Modal>));
-        let opens = Rc::new(RefCell::new(0));
-        let (slot, count) = (modal.clone(), opens.clone());
+        let field = Rc::new(RefCell::new(None::<Entity<TextInput>>));
+        let (slot, held) = (modal.clone(), field.clone());
         let cx = mount(cx, move |window, cx| {
-            let (open, close, count) = (slot.clone(), slot.clone(), count.clone());
+            let close = slot.clone();
             let mut slot = slot.borrow_mut();
             let modal = slot.get_or_insert_with(|| Modal::new(cx));
+            let input = held
+                .borrow_mut()
+                .get_or_insert_with(|| cx.new(|cx| TextInput::new("", window, cx)))
+                .clone();
             div()
-                .child(
-                    secondary("opener", "Open", window, cx).on_click(move |_, window, cx| {
-                        *count.borrow_mut() += 1;
-                        if let Some(modal) = open.borrow_mut().as_mut() {
-                            modal.open(window, cx);
-                        }
-                        window.refresh();
-                    }),
-                )
+                .child(text_field(&input, window, cx))
                 .children(modal.is_open().then(|| {
                     let close = move |window: &mut Window, cx: &mut App| {
                         if let Some(modal) = close.borrow_mut().as_mut() {
@@ -596,18 +572,27 @@ mod tests {
                         }
                         window.refresh();
                     };
-                    let sheet = modal.sheet(div().child("Nothing to press")).title("Probe");
+                    let sheet = modal.sheet(div().child("Nothing to type")).title("Probe");
                     sheet.on_close(close).show(window, cx)
                 }))
                 .into_any_element()
         });
-        let is_open = || modal.borrow().as_ref().is_some_and(Modal::is_open);
-        press(cx, "tab enter");
-        assert!(is_open());
-        press(cx, "tab enter");
-        press(cx, "shift-tab enter");
-        assert_eq!(*opens.borrow(), 1);
+        cx.update(|window, cx| {
+            if let Some(modal) = modal.borrow_mut().as_mut() {
+                modal.open(window, cx);
+            }
+            window.refresh();
+        });
+        press(cx, "tab");
+        cx.simulate_input("x");
+        press(cx, "shift-tab");
+        cx.simulate_input("y");
+        let typed = field
+            .borrow()
+            .as_ref()
+            .map(|input| input.read_with(cx, |input, _| input.text().to_owned()));
+        assert_eq!(typed.as_deref(), Some(""));
         press(cx, "escape");
-        assert!(!is_open());
+        assert!(!modal.borrow().as_ref().is_some_and(Modal::is_open));
     }
 }

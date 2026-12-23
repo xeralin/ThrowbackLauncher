@@ -23,7 +23,7 @@ use crate::shell;
 use crate::ui::Dismiss;
 use crate::ui::icon::{CHEVRON_LEFT, icon};
 use crate::ui::key_art::key_art;
-use crate::ui::kit::{focus_ring_inside, panel};
+use crate::ui::kit::panel;
 use crate::ui::log_box::Log;
 use crate::ui::modal::Modal;
 use crate::ui::motion::{self, FAST};
@@ -59,7 +59,7 @@ pub struct SeasonPage {
     hm: bool,
     tab: Tab,
     art: Entity<RetainAllImageCache>,
-    back: FocusHandle,
+    anchor: FocusHandle,
     installs: Installs,
     game_args: GameArgs,
     scans: bool,
@@ -70,7 +70,6 @@ pub struct SeasonPage {
     split: FocusHandle,
     modal: Modal,
     dialog: Option<Dialog>,
-    cut: FocusHandle,
     watch: Vec<Subscription>,
 }
 
@@ -79,14 +78,13 @@ impl SeasonPage {
         let launcher = Launcher::handle(cx);
         let seasons = launcher.read(cx).seasons();
         let season = seasons.into_iter().find(|season| season.key == key)?;
-        let stop = |cx: &mut App| cx.focus_handle().tab_index(0).tab_stop(true);
         Some(Self {
             launcher,
             hm: hm && season.hm_available,
             season,
             tab: Tab::Manage,
             art: RetainAllImageCache::new(cx),
-            back: stop(cx),
+            anchor: cx.focus_handle(),
             installs: Installs::default(),
             game_args: GameArgs::default(),
             scans: false,
@@ -97,7 +95,6 @@ impl SeasonPage {
             split: cx.focus_handle(),
             modal: Modal::new(cx),
             dialog: None,
-            cut: stop(cx),
             watch: Vec::new(),
         })
     }
@@ -129,7 +126,7 @@ impl SeasonPage {
     pub fn mount(self, window: &mut Window, cx: &mut App) -> Entity<Self> {
         let page = cx.new(|_| self);
         page.update(cx, |page, cx| {
-            window.focus(&page.back, cx);
+            window.focus(&page.anchor, cx);
             page.scans = true;
             page.attach(window, cx);
         });
@@ -227,13 +224,7 @@ impl SeasonPage {
     }
 
     fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.modal.is_open() {
-            return;
-        }
-        let cutting = matches!(self.dialog, Some(Dialog::Shears));
-        if cutting && !dialogs::cuts(&self.scan).is_empty() {
-            window.focus(&self.cut, cx);
-        } else {
+        if self.modal.is_open() {
             self.modal.focus(window, cx);
         }
     }
@@ -257,10 +248,8 @@ impl SeasonPage {
                 .rounded(px(6.))
                 .face(FONT_DISPLAY_BOLD, TITLE)
                 .line_height(px(TITLE))
-                .track_focus(&self.back)
-                .focus_visible(focus_ring_inside)
                 .map(|element| hover.follow(element))
-                .on_click(|_, window, cx| shell::close_season(window, cx))
+                .on_click(|_, _, cx| shell::close_season(cx))
                 .child(
                     icon(CHEVRON_LEFT, 24.)
                         .flex_none()
@@ -316,6 +305,7 @@ impl Render for SeasonPage {
             .flex()
             .flex_col()
             .when(managing, |page| page.h(room.height.max(px(SHORTEST))))
+            .track_focus(&self.anchor)
             .on_action(cx.listener(Self::dismiss))
             .child(self.heading(window, cx))
             .child(

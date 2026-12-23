@@ -7,9 +7,8 @@ use gpui::{
 };
 
 use crate::ui::icon::{COPY, icon};
-use crate::ui::kit::{check_mark, focus_ring_inside};
+use crate::ui::kit::check_mark;
 use crate::ui::motion::{self, EASE_IN_OUT, FAST, SLOW, sub};
-use crate::ui::scroll::reveal;
 use crate::ui::theme::{
     BORDER, FONT_MONO_8, REM, SURFACE_2, TEXT, TEXT_LABEL, TEXT_MUTED, Theme, Typeface, shadow,
 };
@@ -21,9 +20,10 @@ fn button(
     window: &mut Window,
     cx: &mut App,
 ) -> (Stateful<Div>, f32) {
-    let id = id.into();
+    let (id, label) = (id.into(), label.into());
     let hover = motion::hover(&id, SLOW, window, cx);
     let halo = Theme::get(cx).action_glow.opacity(hover.amount);
+    let named = label.clone();
     let button = div()
         .id(id)
         .flex()
@@ -35,11 +35,9 @@ fn button(
         .face(FONT_MONO_8, TEXT_LABEL)
         .whitespace_nowrap()
         .shadow(vec![shadow(0., 2., 14., 0., halo.into())])
-        .tab_index(0)
-        .focus_visible(focus_ring_inside)
-        .map(reveal)
         .map(|element| hover.follow(element))
-        .child(label.into());
+        .debug_selector(move || named.to_string())
+        .child(label);
     (button, hover.amount)
 }
 
@@ -84,9 +82,6 @@ pub fn glyph_button(
         .flex_none()
         .items_center()
         .rounded(px(6.))
-        .tab_index(0)
-        .focus_visible(focus_ring_inside)
-        .map(reveal)
         .map(|element| hover.follow(element))
         .child(glyph.text_color(TEXT_MUTED.mix(TEXT, hover.amount).solid()))
 }

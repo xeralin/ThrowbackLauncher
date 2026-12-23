@@ -129,5 +129,5 @@ pub(super) fn modifications(
         .child(column().child(players).child(rounds))
         .child(column().child(loadout).child(actions));
     let area = scroll("liberator-mods", window, cx);
-    area.keys(area.area(div().size_full().child(grid)))
+    area.area(div().size_full().child(grid))
 }

@@ -1,15 +1,15 @@
 use crate::ui::px;
 use gpui::{
-    Context, Div, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder,
+    div, prelude::FluentBuilder, Context, Div, IntoElement, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Window,
 };
 
-use super::{Mark, column_item};
-use crate::data::liberator_builds::{SeasonRow, years};
+use super::{column_item, Mark};
+use crate::data::liberator_builds::{years, SeasonRow};
 use crate::ui::kit::{box_text, code_chip, panel};
-use crate::ui::prose::{STEP, inline, step_box, steps};
+use crate::ui::prose::{inline, step_box, steps, STEP};
 use crate::ui::scroll::scroll;
-use crate::ui::theme::{BORDER, FONT_BODY, REM, TEXT_MUTED, Typeface};
+use crate::ui::theme::{Typeface, BORDER, FONT_BODY, REM, TEXT_MUTED};
 
 const GUIDE: [&str; 3] = [
     "Create a local custom game",
@@ -109,6 +109,6 @@ impl Render for Support {
             )
             .child(step_box().max_w(px(280.)).mb(px(BELOW)).child(steps(guide)));
         let area = scroll("support", window, cx);
-        area.keys(area.area(div().size_full().child(content)))
+        area.area(div().size_full().child(content))
     }
 }

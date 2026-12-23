@@ -16,7 +16,6 @@ use gpui::{
 use crate::ui::button::glyph_button;
 use crate::ui::icon::{EYE, EYE_OFF, icon};
 use crate::ui::kit::field;
-use crate::ui::scroll::reveal;
 use crate::ui::theme::{BORDER, REM, SELECTION, TEXT_MUTED, Theme, contrast};
 
 actions!(
@@ -892,7 +891,6 @@ pub fn text_field(input: &Entity<TextInput>, window: &Window, cx: &App) -> Div {
         .min_w_0()
         .border_color(edge.solid())
         .child(input.clone())
-        .map(reveal)
 }
 
 pub fn password_field(input: &Entity<TextInput>, window: &mut Window, cx: &mut App) -> Div {

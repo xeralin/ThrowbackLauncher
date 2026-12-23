@@ -2,9 +2,9 @@ use crate::ui::px;
 use backend::manifest::SeasonEntry;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, CursorStyle, Div, DragMoveEvent, ElementId,
-    Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Render, RetainAllImageCache, SharedString, Size,
-    Stateful, StatefulInteractiveElement, Styled, Svg, Window, div, prelude::FluentBuilder,
+    Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Render, RetainAllImageCache, SharedString, Size, Stateful, StatefulInteractiveElement, Styled,
+    Svg, Window, div, prelude::FluentBuilder,
 };
 
 use super::HomePage;
@@ -18,9 +18,9 @@ use crate::ui::button::{primary, secondary};
 use crate::ui::glow::Highlight;
 use crate::ui::icon::{GRIP, icon};
 use crate::ui::key_art::key_art;
-use crate::ui::kit::{disable, focus_ring_inside, panel, truncate};
+use crate::ui::kit::{disable, panel, truncate};
 use crate::ui::motion::{self, EASE, SLOW, sub};
-use crate::ui::theme::{BORDER, FONT_DISPLAY_BOLD, ON_ART, REM, TEXT, Theme, Typeface, shadow};
+use crate::ui::theme::{BORDER, FONT_DISPLAY_BOLD, ON_ART, REM, Theme, Typeface, shadow};
 
 const CORNER: f32 = 7.;
 const GLOW: f32 = 28.;
@@ -204,12 +204,10 @@ impl HomePage {
         &self,
         card: &Card,
         frame: Bounds<Pixels>,
-        stop: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = ElementId::Name(card.id.clone().into());
-        let ringed = stop.is_focused(window) && window.last_input_was_keyboard();
         let hover = motion::hover(&id, SLOW, window, cx);
         let over = if hover.over { 1. } else { 0. };
         let reveal = motion::transition(sub(&id, "line"), over, SLOW, EASE, window, cx);
@@ -236,11 +234,7 @@ impl HomePage {
             .w(frame.size.width)
             .h(frame.size.height)
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .border_color(if ringed {
-                TEXT.solid()
-            } else {
-                BORDER.mix(glow.edge, hover.amount).solid()
-            })
+            .border_color(BORDER.mix(glow.edge, hover.amount).solid())
             .shadow(vec![shadow(0., 0., GLOW, 0., halo.into())])
             .child(card.art(&self.art))
             .child(
@@ -249,7 +243,6 @@ impl HomePage {
                     .absolute()
                     .inset(px(-1.))
                     .cursor_pointer()
-                    .track_focus(stop)
                     .on_click({
                         let (key, hm) = (card.key.clone(), card.hm);
                         move |_, window, cx| shell::open_season(&key, hm, window, cx)
@@ -287,8 +280,6 @@ impl HomePage {
         card: &Card,
         frame: Bounds<Pixels>,
         grid: Grid,
-        focus: &FocusHandle,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = ElementId::Name(card.id.clone().into());
@@ -298,25 +289,18 @@ impl HomePage {
             .left(frame.origin.x)
             .top(frame.origin.y)
             .w(frame.size.width)
-            .h(frame.size.height)
-            .track_focus(focus);
+            .h(frame.size.height);
         if self.drag.as_ref().is_some_and(|drag| drag.id == card.id) {
             return place.into_any_element();
         }
-        let ringed = focus.is_focused(window) && window.last_input_was_keyboard();
         let ghost = Ghost {
             card: card.clone(),
             size: frame.size,
             art: self.art.clone(),
         };
         let page = cx.weak_entity();
-        let (stepping, passing, stretching, sizing) = (
-            card.id.clone(),
-            card.id.clone(),
-            card.id.clone(),
-            card.id.clone(),
-        );
-        let (pressing, holding, kept) = (focus.clone(), focus.clone(), focus.clone());
+        let (passing, stretching) = (card.id.clone(), card.id.clone());
+        let (pressing, holding) = (self.held.clone(), self.held.clone());
         let extent = self
             .placed
             .get(&card.id)
@@ -352,8 +336,6 @@ impl HomePage {
             .bottom(px(-2.))
             .rounded(px(6.))
             .cursor(CursorStyle::ResizeUpLeftDownRight)
-            .tab_index(0)
-            .focus_visible(focus_ring_inside)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -365,34 +347,11 @@ impl HomePage {
                     cx.notify();
                 }),
             )
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                let by = match event.keystroke.key.as_str() {
-                    _ if event.keystroke.modifiers.alt => return,
-                    "right" => (1, 0),
-                    "left" => (-1, 0),
-                    "down" => (0, 1),
-                    "up" => (0, -1),
-                    _ => return,
-                };
-                cx.stop_propagation();
-                this.nudge(&sizing, stored, by, grid.columns, cx);
-            }))
             .child(grip());
         place
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                let delta = match event.keystroke.key.as_str() {
-                    "left" if event.keystroke.modifiers.alt => -1,
-                    "right" if event.keystroke.modifiers.alt => 1,
-                    _ => return,
-                };
-                cx.stop_propagation();
-                this.shift(&stepping, delta, cx);
-                window.focus(&kept, cx);
-            }))
             .child(
                 panel()
                     .size_full()
-                    .when(ringed, |panel| panel.border_color(TEXT.solid()))
                     .child(card.art(&self.art))
                     .child(card.caption(None))
                     .child(hold),

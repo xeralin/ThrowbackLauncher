@@ -5,32 +5,30 @@ mod support;
 #[cfg(test)]
 mod tests;
 
-use std::mem;
 use std::rc::Rc;
 
 use crate::ui::px;
 use backend::env::IS_WINDOWS;
 use backend::settings::Flag;
 use gpui::{
-    App, AppContext, Context, Deferred, Div, ElementId, Entity, FocusHandle, InteractiveElement,
-    Interpolate, IntoElement, ParentElement, Render, Rgba, SharedString, Stateful, StyleRefinement,
-    Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
+    div, prelude::FluentBuilder, App, AppContext, Context, Deferred, Div, ElementId, Entity,
+    InteractiveElement, Interpolate, IntoElement, ParentElement, Render, Rgba, SharedString,
+    Stateful, StyleRefinement, Styled, Subscription, Task, Window,
 };
 
 use crate::modals::steps::exclusion;
-use crate::model::Launcher;
 use crate::model::liberator::{Capability, Liberator};
+use crate::model::Launcher;
 use crate::shell;
-use crate::ui::icon::{CHEVRON_RIGHT, icon};
-use crate::ui::kit::{focus_ring_inside, roving, truncate};
+use crate::ui::icon::{icon, CHEVRON_RIGHT};
+use crate::ui::kit::truncate;
 use crate::ui::modal::Modal;
-use crate::ui::motion::{self, EASE_IN_OUT, FAST, sub};
-use crate::ui::prose::{BODY, inline};
-use crate::ui::scroll::reveal;
+use crate::ui::motion::{self, sub, EASE_IN_OUT, FAST};
+use crate::ui::prose::{inline, BODY};
 use crate::ui::switch::switch;
 use crate::ui::tabs::{self, tabs_of};
 use crate::ui::theme::{
-    BORDER, FONT_BODY_SEMIBOLD, SURFACE_2, TEXT, TEXT_MUTED, TEXT_UI, Theme, Typeface,
+    Theme, Typeface, BORDER, FONT_BODY_SEMIBOLD, SURFACE_2, TEXT, TEXT_MUTED, TEXT_UI,
 };
 
 pub use status::loading_ring;
@@ -117,9 +115,6 @@ fn column_item(
         .face(FONT_BODY_SEMIBOLD, TEXT_UI)
         .line_height(px(17.))
         .text_color(color)
-        .tab_index(0)
-        .focus_visible(focus_ring_inside)
-        .map(reveal)
         .map(|element| hover.follow(element))
         .child(caption.child(truncate(label)))
         .children(branch.then(|| icon(CHEVRON_RIGHT, 14.).text_color(color)))
@@ -133,8 +128,6 @@ pub struct LiberatorPage {
     available: bool,
     risen: bool,
     dismissed: bool,
-    refocus: bool,
-    panel: FocusHandle,
     missing: Modal,
     _rise: Option<Task<()>>,
     _launcher: Subscription,
@@ -165,8 +158,6 @@ impl LiberatorPage {
             available: true,
             risen,
             dismissed: false,
-            refocus: false,
-            panel: cx.focus_handle(),
             missing: Modal::new(cx),
             _rise: rise,
             _launcher: watch,
@@ -184,7 +175,6 @@ impl LiberatorPage {
         let tab = gate(self.tab, self.playlist_ready, &ready);
         self.playlist_ready = ready.playlist;
         if tab != self.tab {
-            self.refocus = self.panel.contains_focused(window, cx);
             self.turn(tab, cx);
         }
         if self.risen && enabled && !self.available && !self.dismissed {
@@ -246,10 +236,6 @@ impl LiberatorPage {
 impl Render for LiberatorPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let room = shell::page_size(window);
-        if mem::take(&mut self.refocus) && !self.missing.is_open() {
-            let stops = roving(&TABS.into(), ORDER.len(), window, cx);
-            window.focus(&stops[self.tab as usize], cx);
-        }
         let (ready, enabled, status) = {
             let launcher = self.launcher.read(cx);
             let enabled = launcher.settings.flag(Flag::LiberatorEnabled);
@@ -303,14 +289,7 @@ impl Render for LiberatorPage {
             .flex_col()
             .h(room.height)
             .child(row.child(trailing))
-            .child(
-                div()
-                    .mt(px(16.))
-                    .min_h_0()
-                    .flex_1()
-                    .track_focus(&self.panel)
-                    .children(body),
-            )
+            .child(div().mt(px(16.)).min_h_0().flex_1().children(body))
             .children(missing.then(|| self.missing_modal(window, cx)))
     }
 }

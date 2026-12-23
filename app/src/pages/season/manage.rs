@@ -16,10 +16,9 @@ use crate::model::download::{Downloader, State};
 use crate::model::launch::{Installs, Launch, Renderer};
 use crate::ui::button::{copy_button, icon_button, primary, secondary};
 use crate::ui::icon::{CLOCK, FOLDER, PROTON, REMOVE};
-use crate::ui::kit::{OVERLAY, box_text, busy, disable, focus_ring_inside, icon_box, panel};
+use crate::ui::kit::{OVERLAY, box_text, busy, disable, icon_box, panel};
 use crate::ui::log_box::log_box;
 use crate::ui::motion::{self, EASE_IN_OUT, EASE_OUT, EASE_OUT_CUBIC, FAST, SLOW, sub};
-use crate::ui::scroll::reveal;
 use crate::ui::theme::{
     BORDER, FONT_BODY_SEMIBOLD, FONT_DISPLAY_BOLD, REM, SURFACE, SURFACE_2, TEXT, TEXT_MUTED,
     TEXT_UI, Theme, Typeface, hex, lifted,
@@ -433,9 +432,6 @@ impl SeasonPage {
                             option.bg(SURFACE_2.alpha(hover.amount))
                         }
                     })
-                    .tab_index(0)
-                    .focus_visible(focus_ring_inside)
-                    .map(reveal)
                     .map(|element| hover.follow(element))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.renderers = false;

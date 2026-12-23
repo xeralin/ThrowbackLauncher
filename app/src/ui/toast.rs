@@ -3,17 +3,16 @@ use std::time::Duration;
 use crate::ui::px;
 use gpui::{
     Animation, AnimationExt, AnyView, App, AppContext, AvailableSpace, ClipboardItem, Context, Div,
-    Entity, Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, deferred, div, size,
+    Entity, Global, InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, deferred, div, size,
 };
 
-use crate::ui::kit::{TOAST, focus_ring_inside};
+use crate::ui::kit::TOAST;
 use crate::ui::motion::{self, EASE_OUT_CUBIC, SLOW};
 use crate::ui::theme::{BORDER, FONT_MONO, SURFACE_2, TEXT, TEXT_UI, Typeface};
 
 const LIMIT: usize = 3;
 const VISIBLE: Duration = Duration::from_secs(4);
-const TAB_FIRST: isize = -1;
 const EDGE: f32 = 20.;
 const WIDTH: f32 = 360.;
 const GAP: f32 = 8.;
@@ -121,6 +120,10 @@ fn bubble(text: SharedString) -> Div {
         .child(text)
 }
 
+fn keep_focus(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
+    window.prevent_default();
+}
+
 impl Render for Toasts {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let unbounded = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
@@ -139,18 +142,20 @@ impl Render for Toasts {
             let target = if entry.leaving { 0. } else { 1. };
             let stay =
                 motion::transition(("toast-stay", id), target, SLOW, EASE_OUT_CUBIC, window, cx);
-            let toast = bubble(text.clone())
-                .id("toast")
-                .mt(px(GAP))
-                .block_mouse_except_scroll()
+            let told = bubble(text.clone())
+                .id(("toast", id))
                 .cursor_pointer()
-                .tab_index(TAB_FIRST)
-                .focus_visible(focus_ring_inside)
-                .on_any_mouse_down(|_, window, _| window.prevent_default())
+                .on_any_mouse_down(keep_focus)
                 .on_click(cx.listener(move |toasts, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                     toasts.dismiss(|entry| entry.id == id, cx);
                 }));
+            let toast = div()
+                .id(("toast-frame", id))
+                .mt(px(GAP))
+                .block_mouse_except_scroll()
+                .on_any_mouse_down(keep_focus)
+                .child(told);
             column = column.child(div().overflow_hidden().child(toast).with_animation(
                 ("toast", id),
                 entrance(),
@@ -262,19 +267,13 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_click_or_the_enter_key_copies_the_text_and_dismisses(cx: &mut TestAppContext) {
+    fn a_click_copies_the_text_and_dismisses(cx: &mut TestAppContext) {
         let cx = open(cx);
         cx.update(|_, cx| show("Stop R6S first", None, cx));
         pass(cx, SLOW);
         click_lowest(cx);
         assert_eq!(copied(cx).as_deref(), Some("Stop R6S first"));
         assert_eq!(listed(cx), [("Stop R6S first".to_owned(), true)]);
-        pass(cx, SLOW);
-        cx.update(|_, cx| show("Cache cleared", None, cx));
-        pass(cx, SLOW);
-        press(cx, "tab enter");
-        assert_eq!(copied(cx).as_deref(), Some("Cache cleared"));
-        assert_eq!(listed(cx), [("Cache cleared".to_owned(), true)]);
     }
 
     #[gpui::test]
@@ -334,12 +333,11 @@ mod tests {
             show("Stop R6S first", None, cx);
         });
         pass(cx, SLOW);
-        press(cx, "shift-tab enter tab enter");
         click_lowest(cx);
         assert_eq!(copied(cx).as_deref(), Some("Stop R6S first"));
-        pass(cx, SLOW);
-        press(cx, "tab enter");
-        assert_eq!(*log.borrow(), ["second", "first", "second"]);
+        assert!(modal.borrow().is_open());
+        press(cx, "escape");
+        assert_eq!(*log.borrow(), ["closed"]);
     }
 
     #[gpui::test]

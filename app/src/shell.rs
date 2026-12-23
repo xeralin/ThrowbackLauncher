@@ -2,7 +2,6 @@ use std::mem;
 use std::time::Duration;
 
 use crate::ui::{px, units};
-use backend::manifest::edition_folder;
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, App, AppContext, Context, Div, ElementId, Entity,
     FocusHandle, Global, HighlightStyle, Hsla, InteractiveElement, IntoElement, ParentElement,
@@ -22,7 +21,7 @@ use crate::pages::season::SeasonPage;
 use crate::pages::settings::SettingsPage;
 use crate::pages::updates::UpdatesPage;
 use crate::ui::frame;
-use crate::ui::kit::{NAV_BREAKPOINT, external, focus_ring_inside};
+use crate::ui::kit::{NAV_BREAKPOINT, external};
 use crate::ui::motion::{self, EASE, EASE_IN_OUT, EASE_OUT_CUBIC, FAST, SLOW};
 use crate::ui::scroll::scroll;
 use crate::ui::theme::{
@@ -41,7 +40,6 @@ const HOP_HEIGHT: f32 = 6.;
 pub const ENTER: Duration = Duration::from_millis(350);
 
 type Tools = Box<dyn Fn(&mut Window, &mut App) -> Option<AnyElement>>;
-type Stops = Box<dyn Fn(&str, &App) -> Option<FocusHandle>>;
 
 fn hop(elapsed: Duration) -> f32 {
     let phase = (elapsed.as_secs_f32() / HOP.as_secs_f32()).fract();
@@ -106,7 +104,6 @@ struct Members {
 struct Detail {
     season: Entity<SeasonPage>,
     list_top: Pixels,
-    origin: String,
 }
 
 #[derive(Default)]
@@ -119,7 +116,6 @@ pub struct Shell {
     page: Page,
     view: AnyView,
     tools: Option<Tools>,
-    stops: Option<Stops>,
     detail: Option<Detail>,
     slide: Slide,
     restore: Option<Pixels>,
@@ -154,9 +150,9 @@ pub fn open_season(key: &str, hm: bool, window: &mut Window, cx: &mut App) {
     }
 }
 
-pub fn close_season(window: &mut Window, cx: &mut App) {
+pub fn close_season(cx: &mut App) {
     if let Some(shell) = shell(cx) {
-        shell.update(cx, |shell, cx| shell.close_season(window, cx));
+        shell.update(cx, |shell, cx| shell.close_season(cx));
     }
 }
 
@@ -236,20 +232,18 @@ impl Shell {
         window.focus(&root_focus, cx);
         let handle = cx.weak_entity();
         cx.set_global(ShellHandle(handle));
-        let (view, tools, stops) = Self::view(place.page, window, cx);
+        let (view, tools) = Self::view(place.page, window, cx);
         let detail = place.season.and_then(|edition| {
             let season = SeasonPage::new(&edition.key, edition.hm, cx)?;
             Some(Detail {
                 season: season.mount(window, cx),
                 list_top: px(0.),
-                origin: edition_folder(&edition.key, edition.hm),
             })
         });
         Self {
             page: place.page,
             view,
             tools,
-            stops,
             detail,
             slide: Slide::default(),
             restore: None,
@@ -279,44 +273,38 @@ impl Shell {
         }
     }
 
-    fn view(
-        page: Page,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> (AnyView, Option<Tools>, Option<Stops>) {
+    fn view(page: Page, window: &mut Window, cx: &mut Context<Self>) -> (AnyView, Option<Tools>) {
         match page {
             Page::Home => {
                 let home = cx.new(|cx| HomePage::new(window, cx));
-                let (view, cards) = (home.clone().into(), home.clone());
+                let view = home.clone().into();
                 let tools: Tools =
                     Box::new(move |window, cx| home.update(cx, |home, cx| home.tools(window, cx)));
-                let stops: Stops = Box::new(move |id, cx| cards.read(cx).stop(id));
-                (view, Some(tools), Some(stops))
+                (view, Some(tools))
             }
             Page::Download => {
                 let download = cx.new(|cx| DownloadPage::new(window, cx));
-                let (view, banners) = (download.clone().into(), download.clone());
+                let view = download.clone().into();
                 let tools: Tools = Box::new(move |window, cx| {
                     download.update(cx, |download, cx| download.tools(window, cx))
                 });
-                let stops: Stops = Box::new(move |id, cx| banners.read(cx).stop(id));
-                (view, Some(tools), Some(stops))
+                (view, Some(tools))
             }
             Page::Liberator => {
                 let liberator = cx.new(|cx| LiberatorPage::new(window, cx));
-                (liberator.into(), None, None)
+                (liberator.into(), None)
             }
             Page::Settings => {
                 let settings = cx.new(|cx| SettingsPage::new(window, cx));
-                (settings.into(), None, None)
+                (settings.into(), None)
             }
             Page::Updates => {
-                let updates = cx.new(|cx| UpdatesPage::new(window, cx));
+                let updates = cx.new(UpdatesPage::new);
                 let view = updates.clone().into();
                 let tools: Tools = Box::new(move |window, cx| {
                     updates.update(cx, |updates, cx| updates.tools(window, cx))
                 });
-                (view, Some(tools), None)
+                (view, Some(tools))
             }
         }
     }
@@ -324,13 +312,13 @@ impl Shell {
     fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if page != self.page {
             self.page = page;
-            (self.view, self.tools, self.stops) = Self::view(page, window, cx);
+            (self.view, self.tools) = Self::view(page, window, cx);
             self.detail = None;
             self.slide.direction = 0.;
             self.route += 1;
             cx.notify();
         } else {
-            self.close_season(window, cx);
+            self.close_season(cx);
         }
     }
 
@@ -365,30 +353,24 @@ impl Shell {
         };
         let list_top = if target != self.page {
             self.page = target;
-            (self.view, self.tools, self.stops) = Self::view(target, window, cx);
+            (self.view, self.tools) = Self::view(target, window, cx);
             px(0.)
         } else {
             let shown = -self.scroll.offset().y;
             self.detail.take().map_or(shown, |detail| detail.list_top)
         };
-        let edition = season.edition();
         self.detail = Some(Detail {
             season: season.mount(window, cx),
             list_top,
-            origin: edition_folder(&edition.key, edition.hm),
         });
         self.slide(1.);
         cx.notify();
     }
 
-    fn close_season(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn close_season(&mut self, cx: &mut Context<Self>) {
         let Some(detail) = self.detail.take() else {
             return;
         };
-        let stops = self.stops.as_ref();
-        if let Some(stop) = stops.and_then(|stops| stops(&detail.origin, cx)) {
-            window.focus(&stop, cx);
-        }
         self.restore = Some(detail.list_top);
         self.slide(-1.);
         if self.page == Page::Home {
@@ -494,8 +476,6 @@ impl Shell {
         match target {
             Some(page) => link
                 .id(id)
-                .tab_index(0)
-                .focus_visible(focus_ring_inside)
                 .map(|element| hover.follow(element))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if mem::take(&mut this.drawer) {
@@ -503,7 +483,7 @@ impl Shell {
                     }
                     this.open(page, window, cx);
                 })),
-            None => external(id, link, FAQ_URL, &hover, window, cx),
+            None => external(id, link, FAQ_URL, &hover, window),
         }
     }
 
@@ -531,8 +511,6 @@ impl Shell {
             .w(px(34.))
             .h(px(28.))
             .rounded(px(6.))
-            .tab_index(0)
-            .focus_visible(focus_ring_inside)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.drawer = !this.drawer;
                 cx.notify();
@@ -644,10 +622,8 @@ impl Shell {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .text_color(TEXT_MUTED.mix(TEXT, list_hover.amount).solid())
-                        .tab_index(0)
-                        .focus_visible(focus_ring_inside)
                         .map(|element| list_hover.follow(element))
-                        .on_click(cx.listener(|this, _, window, cx| this.close_season(window, cx)))
+                        .on_click(cx.listener(|this, _, _, cx| this.close_season(cx)))
                         .child(self.page.label()),
                 )
                 .child(" / ")
@@ -683,8 +659,6 @@ impl Shell {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .text_color(TEXT_MUTED.mix(TEXT, hover.amount).solid())
-                    .tab_index(0)
-                    .focus_visible(focus_ring_inside)
                     .map(|element| hover.follow(element))
                     .on_click(cx.listener(|this, _, window, cx| this.open(Page::Home, window, cx)))
                     .child("Launcher"),
@@ -749,12 +723,12 @@ impl Render for Shell {
                 if mem::take(&mut this.drawer) {
                     cx.notify();
                 } else if this.detail.is_some() {
-                    this.close_season(window, cx);
+                    this.close_season(cx);
                 } else {
                     this.open(Page::Home, window, cx);
                 }
             }))
-            .map(|shell| page.wheel(page.keys(shell)))
+            .map(|shell| page.wheel(shell))
             .when(!narrow, |shell| {
                 shell.child(self.sidebar(narrow, window, cx))
             })
@@ -850,7 +824,6 @@ mod tests {
     use super::*;
     use crate::model::Edition;
     use crate::model::download::{Downloader, LoginKind};
-    use crate::ui::testing::press;
 
     const QUEUE: &str = "queue_paused = true\nqueue = [\
         { key = 'Y1S0_Vanilla', hm = false, library = '', verify = false }, \
@@ -927,28 +900,23 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_drawer_closes_at_once_when_its_current_entry_is_picked_by_key(cx: &mut TestAppContext) {
+    fn the_drawer_closes_at_once_when_its_current_entry_is_picked(cx: &mut TestAppContext) {
         let (bench, cx) = bench(cx, "", None);
         cx.simulate_resize(size(px(800.), px(600.)));
         draw(cx);
         cx.simulate_click(point(px(29.), px(26.)), Modifiers::default());
         draw(cx);
         assert!(bench.shell.read_with(cx, |shell, _| shell.drawer));
-        press(
-            cx,
-            "shift-tab shift-tab shift-tab shift-tab shift-tab shift-tab",
-        );
-        draw(cx);
         let notified = Rc::new(Cell::new(false));
         let seen = notified.clone();
         let _watch = cx.update(|_, cx| cx.observe(&bench.shell, move |_, _| seen.set(true)));
-        press(cx, "enter");
+        cx.simulate_click(point(px(100.), px(167.)), Modifiers::default());
         assert!(!bench.shell.read_with(cx, |shell, _| shell.drawer));
         assert!(notified.get());
     }
 
     #[gpui::test]
-    fn queue_rows_open_their_season_and_move_by_keys_and_by_dragging(cx: &mut TestAppContext) {
+    fn queue_rows_open_their_season_and_move_by_dragging(cx: &mut TestAppContext) {
         let (bench, cx) = bench(cx, QUEUE, None);
         let (velvet, chimera, sight) = ("Y2S1_VelvetShell", "Y3S1_Chimera", "Y4S2_PhantomSight");
         assert_eq!(waiting(&bench, cx), [velvet, chimera, sight]);
@@ -960,30 +928,22 @@ mod tests {
                 .read_with(cx, |shell, _| shell.page == Page::Download)
         );
 
-        cx.simulate_click(point(px(100.), px(643.)), Modifiers::default());
-        cx.simulate_keystrokes("alt-up");
-        assert_eq!(waiting(&bench, cx), [chimera, velvet, sight]);
-        cx.simulate_keystrokes("alt-up alt-up");
-        assert_eq!(waiting(&bench, cx), [chimera, sight, velvet]);
-        cx.simulate_keystrokes("alt-down");
-        assert_eq!(waiting(&bench, cx), [chimera, velvet, sight]);
-        let stored = Settings::load(&bench.paths).unwrap().queue();
-        let stored: Vec<&str> = stored.iter().map(|entry| entry.key.as_str()).collect();
-        assert_eq!(stored, ["Y1S0_Vanilla", chimera, velvet, sight]);
-
         draw(cx);
         let (left, none) = (MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_down(point(px(100.), px(643.)), left, none);
         cx.simulate_mouse_move(point(px(104.), px(639.)), left, none);
         draw(cx);
-        assert_eq!(waiting(&bench, cx), [chimera, velvet, sight]);
+        assert_eq!(waiting(&bench, cx), [velvet, chimera, sight]);
         cx.simulate_mouse_move(point(px(104.), px(595.)), left, none);
         draw(cx);
-        assert_eq!(waiting(&bench, cx), [velvet, sight, chimera]);
+        assert_eq!(waiting(&bench, cx), [chimera, sight, velvet]);
         cx.simulate_mouse_move(point(px(104.), px(596.)), left, none);
         cx.simulate_mouse_up(point(px(104.), px(596.)), left, none);
         draw(cx);
-        assert_eq!(waiting(&bench, cx), [velvet, sight, chimera]);
+        assert_eq!(waiting(&bench, cx), [chimera, sight, velvet]);
+        let stored = Settings::load(&bench.paths).unwrap().queue();
+        let stored: Vec<&str> = stored.iter().map(|entry| entry.key.as_str()).collect();
+        assert_eq!(stored, ["Y1S0_Vanilla", chimera, sight, velvet]);
         assert_eq!(opened(&bench, cx).as_deref(), Some(velvet));
         assert!(!cx.update(|_, cx| cx.has_active_drag()));
     }
@@ -1019,27 +979,6 @@ mod tests {
             hm: false,
         };
         assert_eq!(active, Some(vanilla));
-    }
-
-    #[gpui::test]
-    fn closing_a_season_returns_the_focus_to_its_place_in_the_list(cx: &mut TestAppContext) {
-        const KEY: &str = "Y1S0_Vanilla";
-        let (bench, cx) = bench(cx, "", None);
-        cx.update(|window, cx| {
-            navigate(Page::Download, window, cx);
-            open_season(KEY, false, window, cx);
-        });
-        draw(cx);
-        assert!(bench.shell.read_with(cx, |shell, _| shell.detail.is_some()));
-        cx.simulate_keystrokes("escape");
-        draw(cx);
-        let stop = bench.shell.read_with(cx, |shell, cx| {
-            let stops = shell.stops.as_ref();
-            stops.and_then(|stops| stops(KEY, cx))
-        });
-        assert!(stop.is_some());
-        assert!(cx.update(|window, cx| window.focused(cx)) == stop);
-        assert!(bench.shell.read_with(cx, |shell, _| shell.detail.is_none()));
     }
 
     #[gpui::test]

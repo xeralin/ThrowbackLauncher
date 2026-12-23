@@ -1,6 +1,7 @@
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, KeyUpEvent, Keystroke,
-    ParentElement, Render, Styled, Subscription, TestAppContext, VisualTestContext, Window, div,
+    Modifiers, ParentElement, Render, Styled, Subscription, TestAppContext, VisualTestContext,
+    Window, div,
 };
 
 use crate::ui::{FocusNext, FocusPrevious};
@@ -43,6 +44,12 @@ pub fn mount(
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     cx
+}
+
+pub fn click(cx: &mut VisualTestContext, button: &'static str) {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let bounds = cx.debug_bounds(button).expect(button);
+    cx.simulate_click(bounds.center(), Modifiers::default());
 }
 
 pub fn press(cx: &mut VisualTestContext, keys: &'static str) {

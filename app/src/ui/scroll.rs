@@ -1,13 +1,11 @@
-use std::cell::Cell;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::ui::px;
 use gpui::{
-    Action, App, Bounds, Canvas, Context, DispatchPhase, Div, ElementId, Entity, Hitbox,
-    HitboxBehavior, InteractiveElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, ScrollEvent, ScrollHandle, Stateful,
-    StatefulInteractiveElement, Styled, Task, Window, canvas, fill, point, size,
+    App, Bounds, Canvas, Context, DispatchPhase, Div, ElementId, Entity, Hitbox, HitboxBehavior,
+    InteractiveElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
+    Pixels, ScrollEvent, ScrollHandle, Stateful, StatefulInteractiveElement, Styled, Task, Window,
+    canvas, fill, point, size,
 };
 
 use crate::ui::motion::{self, Bezier, EASE_IN_OUT};
@@ -25,26 +23,6 @@ const GLIDE_EASE: Bezier = Bezier(0.26, 0.46, 0.45, 0.94);
 const LINGER: Duration = Duration::from_millis(750);
 const FADE: Duration = Duration::from_millis(100);
 const THUMB_REST: f32 = 0.6;
-
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = scroll, no_json)]
-struct Reveal(Bounds<Pixels>);
-
-pub fn reveal<E: InteractiveElement + ParentElement>(control: E) -> E {
-    let place = Rc::new(Cell::new(Bounds::default()));
-    let measured = place.clone();
-    control
-        .on_key_up(move |event: &KeyUpEvent, window, cx| {
-            if event.keystroke.key == "tab" {
-                window.dispatch_action(Box::new(Reveal(place.get())), cx);
-            }
-        })
-        .child(
-            canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
-                .absolute()
-                .inset_0(),
-        )
-}
 
 fn thumb(visible: Pixels, max: Pixels) -> (Pixels, Pixels) {
     let track = visible - px(2. * INSET);
@@ -167,13 +145,6 @@ impl Bar {
         true
     }
 
-    fn reveal(&mut self, target: Bounds<Pixels>, cx: &mut Context<Self>) {
-        let view = self.handle.bounds();
-        let above = (target.top() - view.top()).min(px(0.));
-        let below = (target.bottom() - view.bottom()).max(px(0.));
-        self.jump(self.top() + above + below, cx);
-    }
-
     fn press(&mut self, y: Pixels, cx: &mut Context<Self>) {
         let (length, _) = self.thumb();
         let grab = y - self.handle.bounds().top() - self.thumb_top();
@@ -226,23 +197,6 @@ impl Scroll {
         &self.handle
     }
 
-    pub fn keys<E: InteractiveElement>(&self, element: E) -> E {
-        let bar = self.bar.clone();
-        element.on_key_down(move |event: &KeyDownEvent, _, cx| {
-            bar.update(cx, |bar, cx| {
-                let top = match event.keystroke.key.as_str() {
-                    "pageup" => bar.goal() - bar.page(),
-                    "pagedown" => bar.goal() + bar.page(),
-                    "home" => px(0.),
-                    "end" => bar.max(),
-                    _ => return,
-                };
-                cx.stop_propagation();
-                bar.glide(top, cx);
-            })
-        })
-    }
-
     pub fn wheel<E: InteractiveElement>(&self, element: E) -> E {
         let bar = self.bar.clone();
         element.on_scroll(move |event, _, cx| {
@@ -251,14 +205,11 @@ impl Scroll {
     }
 
     pub fn area(&self, area: Div) -> Stateful<Div> {
-        let (moved, focused) = (self.bar.clone(), self.bar.clone());
+        let moved = self.bar.clone();
         area.id(self.id.clone())
             .overflow_y_scroll()
             .track_scroll(&self.handle)
             .on_mouse_move(move |_, _, cx| moved.update(cx, Bar::touch))
-            .on_action(move |Reveal(target): &Reveal, _, cx| {
-                focused.update(cx, |bar, cx| bar.reveal(*target, cx))
-            })
             .child(self.bar())
     }
 
@@ -356,16 +307,16 @@ impl Scroll {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     use gpui::{
-        AnyElement, AppContext, IntoElement, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
+        AnyElement, IntoElement, Modifiers, ScrollDelta, ScrollEvent, TestAppContext,
         VisualTestContext, div,
     };
 
     use super::*;
-    use crate::ui::input::{TextInput, text_field};
-    use crate::ui::testing::{mount, press};
+    use crate::ui::testing::mount;
 
     fn mounted(
         cx: &mut TestAppContext,
@@ -376,7 +327,7 @@ mod tests {
         let cx = mount(cx, move |window, cx| {
             let list = scroll("list", window, cx);
             let area = list.area(div().w(px(200.)).h(px(100.)).child(content(window, cx)));
-            let root = list.wheel(list.keys(div().size_full())).child(area);
+            let root = list.wheel(div().size_full()).child(area);
             *out.borrow_mut() = Some(list);
             root.into_any_element()
         });
@@ -394,7 +345,6 @@ mod tests {
             let count = count.clone();
             div()
                 .id("rows")
-                .tab_index(0)
                 .h(px(height))
                 .on_click(move |_, _, _| count.set(count.get() + 1))
                 .into_any_element()
@@ -457,84 +407,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn keys_page_through_and_jump_to_the_ends(cx: &mut TestAppContext) {
-        let (list, _, cx) = rows(cx, 400.);
-        cx.update(|_, cx| cx.set_reduce_motion(true));
-        press(cx, "tab pagedown");
-        assert_eq!(top(&list), px(87.5));
-        press(cx, "end");
-        assert_eq!(top(&list), px(300.));
-        assert_eq!(list.bar.read_with(cx, |bar, _| bar.thumb_top()), px(73.5));
-        press(cx, "pageup");
-        assert_eq!(top(&list), px(212.5));
-        press(cx, "home");
-        assert_eq!(top(&list), px(0.));
-    }
-
-    #[gpui::test]
-    fn home_and_end_stay_in_a_focused_text_field(cx: &mut TestAppContext) {
-        let field = Rc::new(RefCell::new(None));
-        let slot = field.clone();
-        cx.update(|cx| cx.set_reduce_motion(true));
-        let (list, cx) = mounted(cx, move |window, cx| {
-            let input = slot
-                .borrow_mut()
-                .get_or_insert_with(|| cx.new(|cx| TextInput::new("abc", window, cx)))
-                .clone();
-            div()
-                .h(px(400.))
-                .child(text_field(&input, window, cx))
-                .into_any_element()
-        });
-        press(cx, "tab home");
-        cx.simulate_input("x");
-        let text = field
-            .borrow()
-            .as_ref()
-            .map(|input| input.read_with(cx, |input, _| input.text().to_owned()));
-        assert_eq!(text.as_deref(), Some("xabc"));
-        press(cx, "end");
-        assert_eq!(top(&list), px(0.));
-        press(cx, "pagedown");
-        assert_eq!(top(&list), px(87.5));
-    }
-
-    #[gpui::test]
-    fn tab_brings_the_focused_control_into_view(cx: &mut TestAppContext) {
-        let (list, cx) = mounted(cx, |_, _| {
-            div()
-                .children((0..4usize).map(|index| {
-                    let stop = div().id(("stop", index)).tab_index(0);
-                    reveal(stop.h(px(100.)).mt(px(50.)))
-                }))
-                .into_any_element()
-        });
-        press(cx, "tab");
-        assert_eq!(top(&list), px(50.));
-        press(cx, "tab tab");
-        assert_eq!(top(&list), px(350.));
-        press(cx, "shift-tab");
-        assert_eq!(top(&list), px(200.));
-        cx.update(|_, cx| cx.set_reduce_motion(true));
-        press(cx, "shift-tab pagedown");
-        assert_eq!(top(&list), px(137.5));
-    }
-
-    #[gpui::test]
-    fn a_control_that_uses_the_key_keeps_it(cx: &mut TestAppContext) {
-        let (list, cx) = mounted(cx, |_, _| {
-            div()
-                .id("slider")
-                .tab_index(0)
-                .h(px(400.))
-                .on_key_down(|_, _, cx| cx.stop_propagation())
-                .into_any_element()
-        });
-        press(cx, "tab pagedown end");
-        assert_eq!(top(&list), px(0.));
-    }
-
-    #[gpui::test]
     fn strip_pages_and_the_thumb_drags(cx: &mut TestAppContext) {
         let (list, clicks, cx) = rows(cx, 400.);
         cx.update(|_, cx| cx.set_reduce_motion(true));
@@ -586,7 +458,5 @@ mod tests {
         cx.simulate_click(point(px(192.), px(50.)), Modifiers::default());
         assert_eq!(clicks.get(), 1);
         assert!(!shown(&list, cx));
-        press(cx, "tab end");
-        assert_eq!(top(&list), px(0.));
     }
 }

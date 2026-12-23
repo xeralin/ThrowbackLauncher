@@ -46,7 +46,7 @@ pub fn link(
         .text_color(LINK.solid())
         .when(hover.over, |link| link.underline())
         .child(content);
-    external(id, face, url, &hover, window, cx)
+    external(id, face, url, &hover, window)
 }
 
 #[derive(Debug, PartialEq)]

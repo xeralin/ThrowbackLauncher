@@ -2,18 +2,15 @@ use std::rc::Rc;
 
 use crate::ui::{Bound, Handler, px, units};
 use gpui::{
-    App, DispatchPhase, Div, ElementId, FocusHandle, HitboxBehavior, InteractiveElement,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Stateful, Styled, Subscription, Window, canvas, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder, relative,
+    App, DispatchPhase, Div, ElementId, HitboxBehavior, InteractiveElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Stateful, Styled, Window,
+    canvas, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, relative,
 };
 
-use crate::ui::scroll::reveal;
 use crate::ui::theme::{BLACK, BORDER, TEXT, Theme, hex, shadow};
 
 const HEIGHT: f32 = 20.;
 const THUMB: f32 = 16.;
-const BIG_STEPS: f64 = 10.;
 
 pub struct Range {
     pub min: f64,
@@ -32,21 +29,6 @@ impl Range {
     }
 }
 
-struct Grip {
-    focus: FocusHandle,
-    dragging: bool,
-    unsaved: Option<Handler>,
-    _blur: Subscription,
-}
-
-impl Grip {
-    fn save(&mut self, window: &mut Window, cx: &mut App) {
-        if let Some(done) = self.unsaved.take() {
-            done(window, cx);
-        }
-    }
-}
-
 pub fn slider(
     id: impl Into<ElementId>,
     range: Range,
@@ -58,25 +40,8 @@ pub fn slider(
 ) -> Stateful<Div> {
     let id = id.into();
     let range = Rc::new(range);
-    let grip = window.use_keyed_state(id.clone(), cx, |window, cx| {
-        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
-        let blur = cx.on_blur(&focus, window, |_, window, cx| {
-            cx.defer_in(window, |grip: &mut Grip, window, cx| grip.save(window, cx))
-        });
-        Grip {
-            focus,
-            dragging: false,
-            unsaved: None,
-            _blur: blur,
-        }
-    });
-    let (typed, lifted) = (grip.clone(), grip.clone());
-    let focus = grip.read(cx).focus.clone();
-    let thumb = if focus.is_focused(window) && window.last_input_was_keyboard() {
-        TEXT.srgb()
-    } else {
-        Theme::get(cx).action
-    };
+    let dragging = window.use_keyed_state(id.clone(), cx, |_, _| false);
+    let thumb = Theme::get(cx).action;
 
     let spans = stops.len() - 1;
     let track = div()
@@ -97,7 +62,7 @@ pub fn slider(
         }));
 
     let sensor = {
-        let (range, on_change, on_done) = (range.clone(), on_change.clone(), on_done.clone());
+        let range = range.clone();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
@@ -110,28 +75,28 @@ pub fn slider(
                         on_change(next, window, cx);
                     }
                 });
-                let (pressed, moved, released) = (grip.clone(), grip.clone(), grip);
+                let (pressed, moved, released) = (dragging.clone(), dragging.clone(), dragging);
                 let drag = place.clone();
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble
                         && event.button == MouseButton::Left
                         && hitbox.is_hovered(window)
                     {
-                        pressed.update(cx, |grip, _| grip.dragging = true);
+                        pressed.update(cx, |dragging, _| *dragging = true);
                         place(event.position.x, window, cx);
                     }
                 });
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble && moved.read(cx).dragging {
+                    if phase == DispatchPhase::Bubble && *moved.read(cx) {
                         drag(event.position.x, window, cx);
                     }
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble
                         && event.button == MouseButton::Left
-                        && released.read(cx).dragging
+                        && *released.read(cx)
                     {
-                        released.update(cx, |grip, _| grip.dragging = false);
+                        released.update(cx, |dragging, _| *dragging = false);
                         on_done(window, cx);
                     }
                 });
@@ -139,28 +104,6 @@ pub fn slider(
         )
         .absolute()
         .inset_0()
-    };
-
-    let keys = {
-        let (range, on_done) = (range.clone(), on_done.clone());
-        move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-            let big = ((range.max - range.min) / BIG_STEPS).max(range.step);
-            let next = match event.keystroke.key.as_str() {
-                "right" | "up" => value + range.step,
-                "left" | "down" => value - range.step,
-                "pageup" => value + big,
-                "pagedown" => value - big,
-                "home" => range.min,
-                "end" => range.max,
-                _ => return,
-            };
-            cx.stop_propagation();
-            let next = range.snap(next);
-            if next != value {
-                on_change(next, window, cx);
-                typed.update(cx, |grip, _| grip.unsaved = Some(on_done.clone()));
-            }
-        }
     };
 
     div()
@@ -171,12 +114,6 @@ pub fn slider(
         .rounded(px(HEIGHT / 2.))
         .border_1()
         .border_color(BORDER.solid())
-        .track_focus(&focus)
-        .map(reveal)
-        .on_key_down(keys)
-        .on_key_up(move |_: &KeyUpEvent, window, cx| {
-            lifted.update(cx, |grip, cx| grip.save(window, cx))
-        })
         .child(track)
         .child(
             div()
@@ -206,13 +143,13 @@ pub fn slider(
 mod tests {
     use std::cell::RefCell;
 
-    use gpui::{IntoElement, TestAppContext};
+    use gpui::{IntoElement, Modifiers, TestAppContext, point};
 
     use super::*;
     use crate::ui::testing::mount;
 
     #[gpui::test]
-    fn keys_move_by_steps_and_report_the_release(cx: &mut TestAppContext) {
+    fn dragging_sets_the_value_and_reports_the_release(cx: &mut TestAppContext) {
         let value = Rc::new(RefCell::new(10.));
         let done = Rc::new(RefCell::new(0));
         let (shown, counted) = (value.clone(), done.clone());
@@ -239,29 +176,15 @@ mod tests {
             )
             .into_any_element()
         });
-        cx.simulate_keystrokes("tab right right up left");
-        assert_eq!(*value.borrow(), 12.);
-        cx.simulate_keystrokes("pageup");
-        assert_eq!(*value.borrow(), 48.);
-        cx.simulate_keystrokes("end");
-        assert_eq!(*value.borrow(), 359.);
-        cx.simulate_keystrokes("right home down");
+        let right = cx.update(|window, _| window.viewport_size().width) - px(1.);
+        let (left, none) = (MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_down(point(px(1.), px(10.)), left, none);
         assert_eq!(*value.borrow(), 0.);
+        cx.simulate_mouse_move(point(right, px(10.)), left, none);
+        assert_eq!(*value.borrow(), 359.);
         assert_eq!(*done.borrow(), 0);
-        let release = KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("down").expect("keystroke"),
-        };
-        cx.simulate_event(release.clone());
-        cx.simulate_event(release.clone());
+        cx.simulate_mouse_up(point(right, px(10.)), left, none);
         assert_eq!(*done.borrow(), 1);
-        cx.simulate_keystrokes("right");
-        cx.update(|window, cx| window.blur(cx));
-        cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-        assert_eq!((*value.borrow(), *done.borrow()), (1., 2));
-        cx.simulate_event(release);
-        assert_eq!(*done.borrow(), 2);
     }
 
     #[test]

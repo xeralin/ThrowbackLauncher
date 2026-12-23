@@ -471,7 +471,7 @@ mod tests {
     use crate::model::Edition;
     use crate::model::download::Downloader;
     use crate::ui::px;
-    use crate::ui::testing::press;
+    use crate::ui::testing::{click, press};
 
     const VANILLA: &str = "Y1S0_Vanilla";
     const BLOOD: &str = "Y9S2_NewBlood";
@@ -695,7 +695,7 @@ mod tests {
         let (bench, cx) = bench(cx, download);
         press(cx, "enter");
         assert_eq!(shown(&bench, cx), login(LoginKind::GuardMobile));
-        press(cx, "tab enter");
+        click(cx, "Cancel");
         assert_eq!(shown(&bench, cx), NOTHING);
         assert_eq!(*typed.lock().unwrap(), ["killed"]);
     }
@@ -747,7 +747,7 @@ mod tests {
         assert_eq!(shown(&bench, cx), asked);
         press(cx, "enter");
         assert_eq!(shown(&bench, cx), asked);
-        press(cx, "tab tab enter");
+        click(cx, "Download anyway");
         assert_eq!(shown(&bench, cx), login(LoginKind::Account));
         assert_eq!(pending(&bench, cx), None);
 

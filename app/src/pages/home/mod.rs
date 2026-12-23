@@ -25,11 +25,11 @@ use crate::ui::Dismiss;
 use crate::ui::button::{glyph_button, icon_button, primary, secondary};
 use crate::ui::glow::Highlight;
 use crate::ui::icon::{ERASER, PENCIL, PENCIL_FILLED, REVERSE, icon};
-use crate::ui::kit::{disable, focus_ring_inside, icon_box};
+use crate::ui::kit::{disable, icon_box};
 use crate::ui::motion::{self, Bezier, EASE, EASE_IN_OUT, EASE_OUT_CUBIC, FAST};
 use crate::ui::theme::{FONT_DISPLAY_BOLD, REM, SURFACE_2, TEXT, TEXT_MUTED, Theme, Typeface};
 use card::{Action, Card};
-use grid::{Grid, Resize, Span, dropped, merged, nudged, rank, stepped};
+use grid::{Grid, Resize, Span, dropped, merged, rank};
 
 const ERASE: Duration = Duration::from_millis(400);
 const SHAKE: f32 = 3.;
@@ -95,7 +95,7 @@ pub struct HomePage {
     slides: HashMap<String, Slide>,
     landing: Option<String>,
     origin: Rc<Cell<Point<Pixels>>>,
-    stops: HashMap<String, FocusHandle>,
+    held: FocusHandle,
     menu: Option<(Entity<SeasonMenu>, Subscription)>,
     _subscriptions: [Subscription; 2],
 }
@@ -146,7 +146,7 @@ impl HomePage {
             slides: HashMap::new(),
             landing: None,
             origin: Rc::default(),
-            stops: HashMap::new(),
+            held: cx.focus_handle(),
             menu: None,
             _subscriptions: subscriptions,
         }
@@ -194,10 +194,6 @@ impl HomePage {
         });
     }
 
-    pub fn stop(&self, id: &str) -> Option<FocusHandle> {
-        self.stops.get(id).cloned()
-    }
-
     fn offer(
         &mut self,
         key: &str,
@@ -238,21 +234,6 @@ impl HomePage {
         self.store(&order, cx);
         self.morph = true;
         cx.notify();
-    }
-
-    fn shift(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
-        if let Some(order) = stepped(&self.order(cx), id, delta) {
-            self.store(&order, cx);
-        }
-    }
-
-    fn nudge(&mut self, id: &str, stored: Span, by: (i8, i8), columns: u8, cx: &mut Context<Self>) {
-        let span = nudged(stored, by, columns);
-        if span != stored {
-            self.launcher.update(cx, |launcher, cx| {
-                launcher.settings.set_home_span(id, span, cx)
-            });
-        }
     }
 
     fn grab(&mut self, id: &str, offset: Point<Pixels>, cx: &mut Context<Self>) {
@@ -397,8 +378,6 @@ impl HomePage {
             .flex_none()
             .p(px(4.))
             .rounded(px(6.))
-            .tab_index(0)
-            .focus_visible(focus_ring_inside)
             .map(|element| hover.follow(element))
             .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
             .child(icon(glyph, 16.).text_color(color.solid()))
@@ -489,13 +468,10 @@ impl HomePage {
             let pace = if held { None } else { pace };
             let frame = self.settle(&card.id, before.get(&card.id).copied(), target, pace, now);
             self.placed.insert(card.id.clone(), target);
-            let stop = self.stops.entry(card.id.clone());
-            let stop = stop.or_insert_with(|| cx.focus_handle().tab_index(0).tab_stop(true));
-            let stop = stop.clone();
             let tile = if self.editing {
-                self.loose(card, frame, grid, &stop, window, cx)
+                self.loose(card, frame, grid, cx)
             } else {
-                self.tile(card, frame, &stop, window, cx)
+                self.tile(card, frame, window, cx)
             };
             if landing {
                 lifted = Some(tile);
@@ -512,12 +488,12 @@ impl HomePage {
         {
             self.landing = None;
         }
-        self.stops.retain(|id, _| self.placed.contains_key(id));
         if !self.slides.is_empty() {
             window.request_animation_frame();
         }
         div()
             .h(height)
+            .track_focus(&self.held)
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
                 if let Some(drag) = this.drag.take() {
                     cx.stop_active_drag(window);
@@ -1054,43 +1030,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn arrow_keys_move_the_focused_card_and_resize_at_the_focused_handle(cx: &mut TestAppContext) {
-        let (bench, cx) = bench(cx, &[VANILLA, SHADOW, METAL], "reduce_motion = true");
-        edit(&bench, cx);
-        cx.simulate_click(point(px(100.), px(80.)), Modifiers::default());
-        cx.simulate_keystrokes("right alt-right");
-        assert_eq!(stored(&bench, cx), [SHADOW, VANILLA, METAL]);
-        cx.simulate_keystrokes("alt-right alt-right");
-        assert_eq!(stored(&bench, cx), [SHADOW, METAL, VANILLA]);
-        assert!(sizes(&bench, cx).is_empty());
-
-        draw(cx);
-        cx.update(|window, cx| window.focus_next(cx));
-        cx.simulate_keystrokes("right down down space enter");
-        assert_eq!(sizes(&bench, cx), [(VANILLA.to_owned(), (2, 4))]);
-        cx.simulate_keystrokes("right right");
-        assert_eq!(sizes(&bench, cx), [(VANILLA.to_owned(), (3, 4))]);
-        cx.simulate_keystrokes("left left up up up");
-        assert_eq!(sizes(&bench, cx), [(VANILLA.to_owned(), (1, 1))]);
-        cx.simulate_keystrokes("down");
-        assert!(sizes(&bench, cx).is_empty());
-
-        cx.simulate_keystrokes("alt-left");
-        assert_eq!(stored(&bench, cx), [SHADOW, VANILLA, METAL]);
-        cx.simulate_keystrokes("down right");
-        assert!(sizes(&bench, cx).is_empty());
-    }
-
-    #[gpui::test]
     fn outside_the_edit_mode_a_card_cannot_be_dragged(cx: &mut TestAppContext) {
         let (bench, cx) = bench(cx, &[VANILLA, SHADOW, METAL], "reduce_motion = true");
-        let card = bench
-            .page
-            .read_with(cx, |page, _| page.stop(VANILLA).unwrap());
-        for (x, y, on_action) in [(100., 80., false), (290., 140., true)] {
+        for (x, y) in [(100., 80.), (290., 140.)] {
             press(x, y, cx);
-            let focused = cx.update(|window, cx| window.focused(cx));
-            assert_eq!(focused.is_some_and(|focused| focused != card), on_action);
             slide(x + 10., y + 4., cx);
             slide(450., 80., cx);
             assert!(!cx.update(|_, cx| cx.has_active_drag()));

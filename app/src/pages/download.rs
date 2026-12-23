@@ -1,13 +1,11 @@
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::ui::{frame, px, units};
 use backend::manifest::SeasonEntry;
 use gpui::{
-    AnyElement, AppContext, Context, Div, ElementId, Entity, FocusHandle, InteractiveElement,
-    IntoElement, KeystrokeEvent, ParentElement, Render, RetainAllImageCache, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, AppContext, Context, Div, ElementId, Entity, InteractiveElement, IntoElement,
+    KeystrokeEvent, ParentElement, Render, RetainAllImageCache, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 
 use crate::model::Launcher;
@@ -16,7 +14,6 @@ use crate::ui::input::{Hooks, TextInput, text_field, typing};
 use crate::ui::key_art::key_art;
 use crate::ui::modal::covering;
 use crate::ui::motion::{self, Bezier, EASE_IN_OUT, FAST, SLOW, sub};
-use crate::ui::scroll::reveal;
 use crate::ui::theme::{
     BLACK, BORDER, FONT_BODY, FONT_BODY_SEMIBOLD, FONT_DISPLAY_BOLD, ON_ART, REM, TEXT, TEXT_MUTED,
     Typeface,
@@ -34,7 +31,6 @@ const VEIL: (f32, f32) = (0.32, 0.12);
 
 pub struct DownloadPage {
     seasons: Vec<(SeasonEntry, String)>,
-    stops: HashMap<String, FocusHandle>,
     search: Entity<TextInput>,
     art: Entity<RetainAllImageCache>,
     _subscriptions: [Subscription; 2],
@@ -77,22 +73,12 @@ impl DownloadPage {
                     .ok();
             }),
         ];
-        let seasons: Vec<(SeasonEntry, String)> = seasons.collect();
-        let stop = |(season, _): &(SeasonEntry, String)| {
-            let stop = cx.focus_handle().tab_index(0).tab_stop(true);
-            (season.id.clone(), stop)
-        };
         Self {
-            stops: seasons.iter().map(stop).collect(),
-            seasons,
+            seasons: seasons.collect(),
             search,
             art: RetainAllImageCache::new(cx),
             _subscriptions: subscriptions,
         }
-    }
-
-    pub fn stop(&self, id: &str) -> Option<FocusHandle> {
-        self.stops.get(id).cloned()
     }
 
     #[cfg(test)]
@@ -142,9 +128,7 @@ impl DownloadPage {
     ) -> Stateful<Div> {
         let id = ElementId::Name(season.id.clone().into());
         let hover = motion::hover(&id, SLOW, window, cx);
-        let focus = &self.stops[&season.id];
-        let ringed = focus.is_focused(window) && window.last_input_was_keyboard();
-        let lit = if hover.over || ringed { 1. } else { 0. };
+        let lit = if hover.over { 1. } else { 0. };
         let veil = motion::transition(sub(&id, "veil"), lit, SLOW, EASE_IN_OUT, window, cx);
         let zoom = motion::transition(sub(&id, "zoom"), lit, FAST, ZOOM_EASE, window, cx);
         let zoom = if cx.reduce_motion() { 0. } else { zoom };
@@ -155,8 +139,6 @@ impl DownloadPage {
             .right_0()
             .h(px(BANNER))
             .overflow_hidden()
-            .track_focus(focus)
-            .map(reveal)
             .map(|element| hover.follow(element))
             .on_click({
                 let key = season.key.clone();
@@ -185,15 +167,6 @@ impl DownloadPage {
                     .justify_center()
                     .child(title(season.name.clone())),
             )
-            .when(ringed, |banner| {
-                banner.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_1()
-                        .border_color(TEXT.solid()),
-                )
-            })
     }
 
     fn nothing(query: &str) -> Div {

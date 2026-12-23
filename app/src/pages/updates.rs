@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crate::ui::{DATE_FORMAT, px};
 use backend::update::{Component, Failure, Release};
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, Deferred, Div, ElementId, Entity, FocusHandle,
+    AnyElement, App, Bounds, Context, CursorStyle, Deferred, Div, ElementId, Entity,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Window, canvas, div, linear_color_stop,
     linear_gradient, prelude::FluentBuilder,
@@ -19,14 +19,11 @@ use crate::model::update::Updater;
 use crate::notices::RATE_LIMIT;
 use crate::ui::button::{icon_button, primary, refresh_button};
 use crate::ui::icon::{GITHUB, PACKAGE, icon};
-use crate::ui::kit::{
-    disable, external, focus_ring_inside, icon_box, list_row, truncate, version_chip,
-};
+use crate::ui::kit::{disable, external, icon_box, list_row, truncate, version_chip};
 use crate::ui::markdown::{self, Block};
 use crate::ui::modal::Modal;
 use crate::ui::motion::{self, EASE, EASE_IN_OUT, EASE_OUT_CUBIC, FAST, SLOW, sub};
 use crate::ui::prose;
-use crate::ui::scroll::reveal;
 use crate::ui::theme::{
     BG, BLACK, BORDER, FONT_BODY, FONT_DISPLAY_BOLD, REM, SURFACE, SURFACE_2, TEXT, TEXT_MUTED,
     TEXT_UI, Theme, Typeface, WELL, shadow,
@@ -146,33 +143,22 @@ pub struct UpdatesPage {
     parsed: HashMap<&'static str, (String, Vec<Block>)>,
     installed: Vec<(Component, String)>,
     modal: Modal,
-    refresh: FocusHandle,
     spins: usize,
     manual: bool,
     checking: bool,
-    boxes: usize,
-    shrunk: bool,
     settled: Instant,
     next_reveal: Instant,
-    _subscriptions: [Subscription; 2],
+    _subscription: Subscription,
 }
 
 impl UpdatesPage {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let launcher = Launcher::handle(cx);
-        let subscriptions = [
-            cx.observe(&launcher, Self::changed),
-            cx.on_focus_lost(window, |this, window, cx| {
-                if mem::take(&mut this.shrunk) {
-                    window.focus(&this.refresh, cx);
-                }
-            }),
-        ];
+        let subscription = cx.observe(&launcher, Self::changed);
         let now = cx.background_executor().now();
         let update = &launcher.read(cx).update;
         let mut page = Self {
             checking: update.checking(),
-            boxes: update.pending().len(),
             history: update.history().to_vec(),
             launcher,
             picked: None,
@@ -180,13 +166,11 @@ impl UpdatesPage {
             parsed: HashMap::new(),
             installed: Vec::new(),
             modal: Modal::new(cx),
-            refresh: cx.focus_handle().tab_index(0).tab_stop(true),
             spins: 0,
             manual: false,
-            shrunk: false,
             settled: now + SETTLE,
             next_reveal: now,
-            _subscriptions: subscriptions,
+            _subscription: subscription,
         };
         page.fresh_rows();
         page
@@ -292,8 +276,7 @@ impl UpdatesPage {
 
     pub fn tools(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let busy = self.launcher.read(cx).update.busy();
-        let refresh = refresh_button("updates-refresh", self.spins, window, cx)
-            .track_focus(&self.refresh.clone().tab_stop(!busy));
+        let refresh = refresh_button("updates-refresh", self.spins, window, cx);
         let refresh = if busy {
             disable(refresh)
         } else {
@@ -435,9 +418,6 @@ impl UpdatesPage {
             return segment.cursor(CursorStyle::OperationNotAllowed);
         }
         segment
-            .tab_index(0)
-            .focus_visible(focus_ring_inside)
-            .map(reveal)
             .map(|element| hover.follow(element))
             .on_click(cx.listener(move |this, _, _, cx| this.pick(component, cx)))
     }
@@ -456,13 +436,6 @@ impl UpdatesPage {
         let turn = motion::transition(sub(&id, "turn"), open, SLOW, EASE_IN_OUT, window, cx);
         let grow = motion::transition(sub(&id, "grow"), open, SLOW, EASE_OUT_CUBIC, window, cx);
         let height = window.use_keyed_state(sub(&id, "height"), cx, |_, _| px(0.));
-        let focus = window
-            .use_keyed_state(sub(&id, "focus"), cx, |_, cx| {
-                cx.focus_handle().tab_index(0).tab_stop(true)
-            })
-            .read(cx)
-            .clone();
-        let ringed = focus.is_focused(window) && window.last_input_was_keyboard();
         let edge = BORDER.mix(Theme::get(cx).action_edge, hover.amount);
         let now = cx.background_executor().now();
         let fade = state.shown.map_or(0., |done| {
@@ -485,8 +458,6 @@ impl UpdatesPage {
             .h(px(30.))
             .px(px(PAD_X))
             .rounded(px(6.))
-            .track_focus(&focus)
-            .map(reveal)
             .map(|element| hover.follow(element))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(index, cx)))
             .children(
@@ -532,19 +503,6 @@ impl UpdatesPage {
                     .children(body),
             )
             .children(sensor)
-            .when(ringed, |entry| {
-                entry.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(32.))
-                        .rounded(px(7.))
-                        .border_2()
-                        .border_color(TEXT.solid()),
-                )
-            })
     }
 
     fn history(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
@@ -602,7 +560,7 @@ impl UpdatesPage {
                 list_row()
                     .child(truncate(component.name()))
                     .child(version_chip(version))
-                    .child(external(id, link, url, &hover, window, cx)),
+                    .child(external(id, link, url, &hover, window)),
             );
         }
         let page = cx.weak_entity();
@@ -642,7 +600,6 @@ impl Render for UpdatesPage {
                 })
                 .collect()
         };
-        self.shrunk = offers.len() < mem::replace(&mut self.boxes, offers.len());
         let boxes = (!offers.is_empty()).then(|| {
             let mut boxes = div()
                 .flex()
@@ -687,7 +644,6 @@ mod tests {
 
     struct Bench {
         _dir: TempDir,
-        paths: Paths,
         launcher: Entity<Launcher>,
         page: Entity<UpdatesPage>,
     }
@@ -765,7 +721,7 @@ mod tests {
         let cx = mount(cx, move |window, cx| {
             let page = made
                 .borrow_mut()
-                .get_or_insert_with(|| cx.new(|cx| UpdatesPage::new(window, cx)))
+                .get_or_insert_with(|| cx.new(UpdatesPage::new))
                 .clone();
             let tools = page.update(cx, |page, cx| page.tools(window, cx));
             div().children(tools).child(page).into_any_element()
@@ -774,7 +730,6 @@ mod tests {
         let page = slot.borrow().clone().unwrap();
         let bench = Bench {
             _dir: dir,
-            paths,
             launcher,
             page,
         };
@@ -823,10 +778,10 @@ mod tests {
         let rows = |cx: &mut VisualTestContext| bench.page.read_with(cx, |page, _| page.rows.len());
         assert_eq!(rows(cx), 2);
 
-        press(cx, "tab tab tab tab enter");
+        bench.page.update(cx, |page, cx| page.pick(ZIP, cx));
         assert_eq!(shown(&bench, cx), Some(ZIP));
         assert_eq!(rows(cx), 1);
-        press(cx, "tab enter");
+        bench.page.update(cx, |page, cx| page.pick(METAL, cx));
         assert_eq!(shown(&bench, cx), Some(METAL));
 
         bench.page.update(cx, |page, cx| page.pick(LOADER, cx));
@@ -835,7 +790,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_entry_opens_with_the_keyboard_and_keeps_its_notes(cx: &mut TestAppContext) {
+    fn an_entry_opens_and_keeps_its_notes(cx: &mut TestAppContext) {
         let (bench, cx) = bench(cx, |_| {});
         let rows = |cx: &mut VisualTestContext| {
             bench.page.read_with(cx, |page, _| {
@@ -843,13 +798,19 @@ mod tests {
                 page.rows.iter().map(state).collect::<Vec<_>>()
             })
         };
+        let toggle = |index: usize, cx: &mut VisualTestContext| {
+            bench.page.update(cx, |page, cx| page.toggle(index, cx));
+            draw(cx);
+        };
         assert_eq!(rows(cx), [(false, None), (false, None)]);
-        press(cx, "tab tab tab tab tab tab enter");
+        toggle(0, cx);
         assert_eq!(rows(cx), [(true, Some(1)), (false, None)]);
-        press(cx, "enter tab enter");
+        toggle(0, cx);
+        toggle(1, cx);
         assert_eq!(rows(cx), [(false, Some(1)), (true, Some(1))]);
 
-        press(cx, "shift-tab shift-tab enter");
+        bench.page.update(cx, |page, cx| page.pick(METAL, cx));
+        draw(cx);
         assert_eq!(shown(&bench, cx), Some(METAL));
         assert_eq!(rows(cx), [(false, None), (false, None)]);
     }
@@ -891,16 +852,20 @@ mod tests {
                 page.modal.is_open().then(|| page.installed.clone())
             })
         };
-        press(cx, "tab enter");
-        cx.run_until_parked();
+        let list = |cx: &mut VisualTestContext| {
+            bench
+                .page
+                .update_in(cx, |page, window, cx| page.list_installed(window, cx));
+            cx.run_until_parked();
+        };
+        list(cx);
         assert_eq!(
             listed(cx),
             Some(vec![(Component::Launcher, VERSION.to_owned())])
         );
         press(cx, "escape");
         assert_eq!(listed(cx), None);
-        press(cx, "enter");
-        cx.run_until_parked();
+        list(cx);
         assert!(listed(cx).is_some());
     }
 
@@ -935,7 +900,8 @@ mod tests {
         };
         let forced = || asked.0.lock().unwrap().clone();
         assert_eq!(state(cx), (0, false, false));
-        press(cx, "tab tab enter");
+        bench.page.update(cx, |page, cx| page.recheck(cx));
+        cx.run_until_parked();
         assert_eq!(state(cx), (1, false, false));
         assert_eq!(forced(), [true]);
         bench.page.update(cx, |page, cx| page.recheck(cx));
@@ -996,43 +962,5 @@ mod tests {
         );
         cx.run_until_parked();
         assert_eq!(stages(&bench, cx), ready);
-    }
-
-    #[gpui::test]
-    fn focus_moves_to_refresh_when_the_focused_update_goes_away(cx: &mut TestAppContext) {
-        let (bench, cx) = bench(cx, outdated);
-        let check = |cx: &mut VisualTestContext| {
-            bench
-                .launcher
-                .update(cx, |launcher, cx| launcher.check_updates(false, cx));
-            draw(cx);
-            let listed = stages(&bench, cx).len();
-            let refresh = bench.page.read_with(cx, |page, _| page.refresh.clone());
-            (listed, cx.update(|window, _| refresh.is_focused(window)))
-        };
-        press(cx, "tab tab tab");
-        assert_eq!(check(cx), (2, false));
-        fs::remove_file(bench.paths.sevenz_bin()).unwrap();
-        assert_eq!(check(cx), (1, true));
-
-        press(cx, "shift-tab");
-        fs::write(bench.paths.sevenz_bin(), "").unwrap();
-        assert_eq!(check(cx), (2, false));
-        fs::remove_file(bench.paths.sevenz_bin()).unwrap();
-        assert_eq!(check(cx), (1, false));
-        press(cx, "enter");
-        cx.run_until_parked();
-        assert!(bench.page.read_with(cx, |page, _| page.modal.is_open()));
-    }
-
-    #[test]
-    fn release_dates_read_as_month_day_and_year() {
-        let date = |text: &str| release_date(text).map(String::from);
-        assert_eq!(date("2026-11-06T12:00:00Z").as_deref(), Some("Nov 6, 2026"));
-        assert_eq!(
-            date("2025-05-09T12:43:45+00:00").as_deref(),
-            Some("May 9, 2025")
-        );
-        assert_eq!(date(""), None);
     }
 }

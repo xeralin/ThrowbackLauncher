@@ -2,9 +2,9 @@ use crate::ui::px;
 use backend::env::IS_WINDOWS;
 use gpui::{
     Anchor, App, AppContext, Bounds, Context, Deferred, DismissEvent, Entity, EventEmitter,
-    FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point,
-    Render, Size, StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred,
-    div, prelude::FluentBuilder,
+    FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, Size,
+    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div,
+    prelude::FluentBuilder,
 };
 
 use super::SeasonPage;
@@ -18,7 +18,6 @@ use crate::ui::kit::{OVERLAY, disable, icon_box};
 use crate::ui::theme::{SURFACE, lifted};
 
 const EDGE: f32 = 8.;
-const MOST: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
@@ -79,7 +78,6 @@ pub struct SeasonMenu {
     open: bool,
     greeted: bool,
     scope: FocusHandle,
-    stops: [FocusHandle; MOST],
     opener: Option<FocusHandle>,
     _watch: [Subscription; 2],
 }
@@ -113,7 +111,6 @@ impl SeasonMenu {
                 open: true,
                 greeted: false,
                 scope,
-                stops: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
                 opener,
                 _watch: watch,
             }
@@ -139,25 +136,15 @@ impl SeasonMenu {
         ))
     }
 
-    fn enabled(&self, cx: &App) -> Vec<FocusHandle> {
-        let entries = self.entries(cx).unwrap_or_default();
-        let stops = entries.iter().zip(&self.stops);
-        stops
-            .filter(|((_, enabled), _)| *enabled)
-            .map(|(_, stop)| stop.clone())
-            .collect()
-    }
-
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        if self.open && self.entries(cx).is_some() {
-            match self.enabled(cx).first() {
-                Some(first) if !self.greeted => {
-                    self.greeted = true;
-                    window.focus(first, cx);
-                }
-                Some(_) => {}
-                None => self.open = false,
+        if self.open
+            && let Some(entries) = self.entries(cx)
+        {
+            if !entries.iter().any(|(_, enabled)| *enabled) {
+                self.open = false;
+            } else if !std::mem::replace(&mut self.greeted, true) {
+                window.focus(&self.scope, cx);
             }
         }
         if !self.open && self.season.read(cx).dialog.is_none() {
@@ -167,8 +154,7 @@ impl SeasonMenu {
     }
 
     fn release(&self, window: &mut Window, cx: &mut App) {
-        let held = |stop: &FocusHandle| stop.is_focused(window);
-        if held(&self.scope) || self.stops.iter().any(held) {
+        if self.scope.is_focused(window) {
             match &self.opener {
                 Some(opener) => window.focus(opener, cx),
                 None => window.blur(cx),
@@ -192,23 +178,6 @@ impl SeasonMenu {
         self.settle(window, cx);
     }
 
-    fn step(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let stops = self.enabled(cx);
-        let Some(last) = stops.len().checked_sub(1) else {
-            return;
-        };
-        let current = stops.iter().position(|stop| stop.is_focused(window));
-        let next = match event.keystroke.key.as_str() {
-            "home" => 0,
-            "end" => last,
-            "down" | "right" => current.map_or(0, |index| (index + 1) % stops.len()),
-            "up" | "left" => current.map_or(last, |index| (index + last) % stops.len()),
-            _ => return,
-        };
-        window.focus(&stops[next], cx);
-        cx.stop_propagation();
-    }
-
     fn bar(
         &self,
         entries: Vec<(Entry, bool)>,
@@ -222,12 +191,10 @@ impl SeasonMenu {
             .shadow(lifted())
             .track_focus(&self.scope)
             .on_action(cx.listener(|menu, _: &Dismiss, window, cx| menu.close(window, cx)))
-            .on_key_down(cx.listener(Self::step))
             .on_mouse_down_out(cx.listener(|menu, _, window, cx| menu.close(window, cx)));
-        for (index, ((entry, enabled), stop)) in entries.into_iter().zip(&self.stops).enumerate() {
+        for (index, (entry, enabled)) in entries.into_iter().enumerate() {
             bar = bar.child(
                 icon_button(("season-menu-tool", index), entry.glyph(), window, cx)
-                    .track_focus(stop)
                     .on_click(cx.listener(move |menu, _, window, cx| menu.pick(entry, window, cx)))
                     .when(!enabled, disable),
             );

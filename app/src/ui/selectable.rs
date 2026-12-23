@@ -412,8 +412,6 @@ mod tests {
     };
 
     use super::*;
-    use crate::ui::button::icon_button;
-    use crate::ui::icon::FOLDER;
     use crate::ui::testing::mount;
 
     fn probe<'a>(
@@ -651,33 +649,5 @@ mod tests {
         cx.update(|window, cx| window.simulate_next_frame(cx));
         assert_eq!(scroll.offset().y, px(-15.));
         assert_eq!(copied(cx), "ine\nline\nl");
-    }
-
-    #[gpui::test]
-    fn tab_moves_on_from_the_pressed_text(cx: &mut TestAppContext) {
-        let clicks = Rc::new(RefCell::new(Vec::new()));
-        let log = clicks.clone();
-        let cx = mount(cx, move |window, cx| {
-            let owner = selection("probe", window, cx);
-            let (before, after) = (log.clone(), log.clone());
-            div()
-                .flex()
-                .child(
-                    icon_button("before", FOLDER, window, cx)
-                        .on_click(move |_, _, _| before.borrow_mut().push("before")),
-                )
-                .child(
-                    selection_area(&owner, div().w(px(100.)), cx)
-                        .child(selectable(&owner, 0, "text")),
-                )
-                .child(
-                    icon_button("after", FOLDER, window, cx)
-                        .on_click(move |_, _, _| after.borrow_mut().push("after")),
-                )
-                .into_any_element()
-        });
-        cx.simulate_click(point(px(40.), px(8.)), Modifiers::default());
-        crate::ui::testing::press(cx, "tab enter");
-        assert_eq!(*clicks.borrow(), ["after"]);
     }
 }

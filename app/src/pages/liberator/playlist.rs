@@ -110,7 +110,7 @@ impl LiberatorPage {
                     column.border_r_1().border_color(BORDER.solid())
                 })
                 .children(items);
-            row = row.child(list.keys(list.area(column)));
+            row = row.child(list.area(column));
         }
         Some(panel().h_full().overflow_hidden().child(row))
     }

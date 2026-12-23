@@ -4,9 +4,7 @@ use gpui::{
     Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::ui::kit::focus_ring_inside;
 use crate::ui::motion::{self, EASE_OUT, SLOW, sub};
-use crate::ui::scroll::reveal;
 use crate::ui::theme::{BLACK, BORDER, SURFACE_2, TEXT, Theme, shadow};
 
 const TRAVEL: f32 = 16.;
@@ -55,9 +53,6 @@ pub fn switch(
         .border_color(BORDER.mix(action, on).solid())
         .bg(fill.solid())
         .map(|element| hover.follow(element))
-        .tab_index(0)
-        .focus_visible(focus_ring_inside)
-        .map(reveal)
         .on_click(move |_, window, cx| on_change(!checked, window, cx))
         .child(if checked {
             knob.right(px(INSET + TRAVEL * (1. - on)))
@@ -74,10 +69,10 @@ mod tests {
     use gpui::{IntoElement, Modifiers, TestAppContext, point};
 
     use super::*;
-    use crate::ui::testing::{mount, press};
+    use crate::ui::testing::mount;
 
     #[gpui::test]
-    fn keys_and_clicks_toggle(cx: &mut TestAppContext) {
+    fn clicks_toggle(cx: &mut TestAppContext) {
         let checked = Rc::new(RefCell::new(false));
         let shown = checked.clone();
         let cx = mount(cx, move |window, cx| {
@@ -94,11 +89,9 @@ mod tests {
             )
             .into_any_element()
         });
-        press(cx, "tab space");
-        assert!(*checked.borrow());
-        press(cx, "enter");
-        assert!(!*checked.borrow());
         cx.simulate_click(point(px(10.), px(9.)), Modifiers::default());
         assert!(*checked.borrow());
+        cx.simulate_click(point(px(10.), px(9.)), Modifiers::default());
+        assert!(!*checked.borrow());
     }
 }

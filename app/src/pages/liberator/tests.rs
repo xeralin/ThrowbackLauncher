@@ -3,15 +3,15 @@ use std::fs;
 
 use backend::env::Paths;
 use backend::settings::Settings as Store;
-use gpui::{AppContext, TestAppContext, VisualTestContext};
+use gpui::{point, AppContext, Modifiers, TestAppContext, VisualTestContext};
 use tempfile::TempDir;
 
-use super::modifications::{Toggle, toggles};
+use super::modifications::{toggles, Toggle};
 use super::playlist::{active_path, columns};
 use super::status::Status;
 use super::*;
 use crate::model::liberator::{Node, State};
-use crate::ui::testing::{mount, press};
+use crate::ui::testing::{click, mount, press};
 
 const LOADING: &str = r#"{"event":"state","attached":true}"#;
 const DETACHED: &str = r#"{"event":"state"}"#;
@@ -48,6 +48,11 @@ impl Bench {
         cx.run_until_parked();
     }
 
+    fn pick(&self, cx: &mut VisualTestContext, tab: Tab) {
+        let x = [48., 168., 282.][tab as usize];
+        tap(cx, x, 15.);
+    }
+
     fn tab(&self, cx: &mut VisualTestContext) -> Tab {
         self.page.read_with(cx, |page, _| page.tab)
     }
@@ -60,6 +65,16 @@ impl Bench {
     fn missing(&self, cx: &mut VisualTestContext) -> bool {
         self.page.read_with(cx, |page, _| page.missing.is_open())
     }
+}
+
+fn tap(cx: &mut VisualTestContext, x: f32, y: f32) {
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_click(point(px(x), px(y)), Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn width(cx: &mut VisualTestContext) -> f32 {
+    f32::from(cx.update(|window, _| window.viewport_size().width))
 }
 
 fn bench<'a>(cx: &'a mut TestAppContext, lines: &str) -> (Bench, &'a mut VisualTestContext) {
@@ -309,17 +324,19 @@ fn the_page_follows_the_runtime(cx: &mut TestAppContext) {
     bench.say(cx, &unlocked(SOME_MODS));
     assert_eq!(bench.tab(cx), Tab::Playlist);
 
-    press(cx, "tab right");
+    bench.pick(cx, Tab::Modifications);
     assert_eq!(bench.tab(cx), Tab::Modifications);
     bench.say(cx, NO_TREE);
     bench.say(cx, TREE);
     assert_eq!(bench.tab(cx), Tab::Modifications);
-    press(cx, "right");
+    bench.pick(cx, Tab::Support);
     assert_eq!(bench.tab(cx), Tab::Support);
     bench.say(cx, NO_TREE);
-    press(cx, "right");
+    bench.pick(cx, Tab::Playlist);
+    assert_eq!(bench.tab(cx), Tab::Support);
+    bench.pick(cx, Tab::Modifications);
     assert_eq!(bench.tab(cx), Tab::Modifications);
-    press(cx, "left");
+    bench.pick(cx, Tab::Support);
     assert_eq!(bench.tab(cx), Tab::Support);
     bench.say(cx, TREE);
     assert_eq!(bench.tab(cx), Tab::Playlist);
@@ -327,14 +344,17 @@ fn the_page_follows_the_runtime(cx: &mut TestAppContext) {
     bench.say(cx, NO_TREE);
     assert_eq!(bench.tab(cx), Tab::Playlist);
     bench.say(cx, TREE);
-    press(cx, "right");
+    bench.pick(cx, Tab::Modifications);
     bench.say(cx, &unlocked(""));
     assert_eq!(bench.tab(cx), Tab::Support);
-    press(cx, "left");
+    bench.pick(cx, Tab::Modifications);
+    assert_eq!(bench.tab(cx), Tab::Support);
+    bench.pick(cx, Tab::Playlist);
     assert_eq!(bench.tab(cx), Tab::Playlist);
     bench.say(cx, DETACHED);
     assert_eq!(bench.tab(cx), Tab::Support);
-    press(cx, "left right");
+    bench.pick(cx, Tab::Playlist);
+    bench.pick(cx, Tab::Modifications);
     assert_eq!(bench.tab(cx), Tab::Support);
 }
 
@@ -353,15 +373,16 @@ fn the_switch_stops_and_starts_the_liberator(cx: &mut TestAppContext) {
             launcher.settings.flag(Flag::LiberatorEnabled)
         })
     };
+    let switch = width(cx) - 17.;
     assert!(enabled(cx));
-    press(cx, "tab tab enter");
+    tap(cx, switch, 16.);
     assert!(!enabled(cx));
     assert!(bench.read(cx, |liberator| !liberator.state().attached));
     bench.launcher.update(cx, |launcher, _| {
         let running = ("Y5S3_ShadowLegacy".to_owned(), vec![1]);
         launcher.watchdog.set_folders([running].into());
     });
-    press(cx, "space");
+    tap(cx, switch, 16.);
     assert!(enabled(cx));
     assert!(bench.paths.liberator_bin().is_file());
 }
@@ -375,18 +396,20 @@ fn the_playlist_opens_branches_and_picks_leaves(cx: &mut TestAppContext) {
             (liberator.path().to_vec(), liberator.picked().to_string())
         })
     };
+    let wide = width(cx);
+    let (half, third) = (wide / 2. + 40., 2. * wide / 3. + 40.);
     assert_eq!(chosen(cx), (vec![], String::new()));
-    press(cx, "tab tab tab tab tab tab tab enter");
+    tap(cx, half, 93.);
     assert_eq!(chosen(cx), (vec![0], "hostage".to_owned()));
-    press(cx, "shift-tab shift-tab enter");
+    tap(cx, 40., 118.);
     assert_eq!(chosen(cx), (vec![2], "hostage".to_owned()));
-    press(cx, "tab enter");
+    tap(cx, half, 68.);
     assert_eq!(chosen(cx), (vec![2, 0], "hostage".to_owned()));
-    press(cx, "tab enter");
+    tap(cx, third, 68.);
     assert_eq!(chosen(cx), (vec![2, 0], "hunt:bank".to_owned()));
-    press(cx, "shift-tab shift-tab shift-tab enter");
+    tap(cx, 40., 93.);
     assert_eq!(chosen(cx), (vec![], "tutorial".to_owned()));
-    press(cx, "tab tab enter");
+    tap(cx, half, 68.);
     assert_eq!(chosen(cx), (vec![0], "bomb".to_owned()));
 
     bench.say(cx, DETACHED);
@@ -406,18 +429,18 @@ fn modifications_switch_what_the_runtime_allows(cx: &mut TestAppContext) {
             mods.map(|capability| liberator.switched(capability))
         })
     };
-    press(cx, "tab left");
+    bench.pick(cx, Tab::Modifications);
     assert_eq!(bench.tab(cx), Tab::Modifications);
-    press(cx, "tab tab enter");
+    tap(cx, 318., 71.);
     assert_eq!(switched(cx), [true, false, false]);
     assert!(bench.read(cx, |liberator| {
         toggles(modifications::PLAYERS, liberator)[0].checked
     }));
-    press(cx, "tab enter");
+    tap(cx, 686., 71.);
     assert_eq!(switched(cx), [true, false, true]);
-    press(cx, "tab enter tab enter");
+    tap(cx, 318., 101.);
     assert_eq!(switched(cx), [true, false, true]);
-    press(cx, "shift-tab shift-tab shift-tab enter");
+    tap(cx, 318., 71.);
     assert_eq!(switched(cx), [false, false, true]);
 
     bench.say(cx, LOADING);
@@ -434,46 +457,18 @@ fn the_year_starts_over_after_a_tab_change(cx: &mut TestAppContext) {
             .page
             .read_with(cx, |page, cx| page.support.read(cx).year)
     };
-    press(cx, "tab tab tab tab tab enter");
+    tap(cx, 40., 118.);
     assert_eq!(year(cx), 2);
     bench.say(cx, LOADING);
     assert_eq!(year(cx), 2);
     bench.say(cx, &unlocked(SOME_MODS));
-    press(cx, "shift-tab shift-tab shift-tab shift-tab left");
+    bench.pick(cx, Tab::Modifications);
     assert_eq!((bench.tab(cx), year(cx)), (Tab::Modifications, 0));
-    press(cx, "right tab tab tab enter");
+    bench.pick(cx, Tab::Support);
+    tap(cx, 40., 93.);
     assert_eq!((bench.tab(cx), year(cx)), (Tab::Support, 1));
     bench.say(cx, TREE);
     assert_eq!((bench.tab(cx), year(cx)), (Tab::Playlist, 0));
-}
-
-#[gpui::test]
-fn focus_returns_to_the_tabs_when_its_place_goes_away(cx: &mut TestAppContext) {
-    let (bench, cx) = bench(cx, &unlocked(SOME_MODS));
-    press(cx, "tab tab tab");
-    bench.say(cx, TREE);
-    assert_eq!(bench.tab(cx), Tab::Playlist);
-    press(cx, "right");
-    assert_eq!(bench.tab(cx), Tab::Modifications);
-
-    bench.say(cx, &unlocked(""));
-    assert_eq!(bench.tab(cx), Tab::Support);
-    press(cx, "left");
-    assert_eq!(bench.tab(cx), Tab::Playlist);
-
-    press(cx, "tab tab");
-    bench.say(cx, &[DETACHED, NO_TREE].join("\n"));
-    assert_eq!(bench.tab(cx), Tab::Support);
-    bench.say(cx, &unlocked(SOME_MODS));
-    press(cx, "left");
-    assert_eq!(bench.tab(cx), Tab::Modifications);
-
-    press(cx, "tab");
-    bench.say(cx, &unlocked(""));
-    assert_eq!(bench.tab(cx), Tab::Support);
-    bench.say(cx, &unlocked(SOME_MODS));
-    press(cx, "left");
-    assert_eq!(bench.tab(cx), Tab::Support);
 }
 
 #[gpui::test]
@@ -508,7 +503,9 @@ fn a_running_download_keeps_the_missing_modal_open(cx: &mut TestAppContext) {
     cx.executor().advance_clock(shell::ENTER);
     cx.run_until_parked();
     assert!(bench.missing(cx));
-    press(cx, "escape enter tab enter tab enter");
+    press(cx, "escape enter");
+    click(cx, "Download");
+    click(cx, "Cancel");
     assert!(bench.missing(cx));
     assert!(!bench.paths.liberator_bin().exists());
 }
@@ -518,7 +515,6 @@ fn the_missing_modal_keeps_the_focus_when_the_tab_changes_under_it(cx: &mut Test
     let (bench, cx) = bench(cx, &unlocked(SOME_MODS));
     cx.executor().advance_clock(shell::ENTER);
     cx.run_until_parked();
-    press(cx, "tab left tab tab");
     bench.say(cx, &["tried", DETACHED].join("\n"));
     assert_eq!(bench.tab(cx), Tab::Support);
     assert!(bench.missing(cx));
