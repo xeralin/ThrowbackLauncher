@@ -60,8 +60,6 @@ pub struct PlaylistSync {
     pub moved: &'static [u8],
     pub gm: u8,
     pub alt_gm: u8,
-    pub host: u32,
-    pub net: u32,
     pub playlist: u32,
     pub send: PlaylistSend,
     pub late: bool,

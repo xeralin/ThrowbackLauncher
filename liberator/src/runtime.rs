@@ -1,89 +1,52 @@
 use core::ffi::c_void;
 use std::collections::HashMap;
-use std::ffi::{CStr, OsString};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::mem::{size_of, zeroed};
-use std::net::TcpStream;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use windows_sys::s;
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, STILL_ACTIVE};
+use windows_sys::Win32::Foundation::{HANDLE, HMODULE};
 use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Module32FirstW, Process32First, Process32Next, MODULEENTRY32W,
-    PROCESSENTRY32, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleFileNameW, GetModuleHandleA, GetModuleHandleW, GetProcAddress,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows_sys::Win32::System::Memory::{VirtualAllocEx, MEM_COMMIT, MEM_RESERVE};
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_BASIC_INFORMATION, PROCESS_CREATE_THREAD,
-    PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
+    GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_BASIC_INFORMATION,
+    PROCESS_VM_OPERATION, PROCESS_VM_WRITE,
 };
 
+use crate::args;
+use crate::own;
 use crate::shadow::{playlist_sync, shadow_regions_for_build, warmup_gate};
 use crate::tables::*;
 use crate::tree::*;
 use crate::unlock::{unlock, Badges, Onboarding, Ownership};
 
-fn find_process(names: &[&'static str]) -> Option<(u32, &'static str)> {
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
-    if snap == INVALID_HANDLE_VALUE {
-        return None;
-    }
-    let mut pe: PROCESSENTRY32 = unsafe { zeroed() };
-    pe.dwSize = size_of::<PROCESSENTRY32>() as u32;
-    let mut found: Option<(usize, u32)> = None;
-    if unsafe { Process32First(snap, &mut pe) } != 0 {
-        loop {
-            let exe = pe.szExeFile.map(|c| c as u8);
-            let exe = CStr::from_bytes_until_nul(&exe).map_or(&[][..], CStr::to_bytes);
-            if let Some(rank) = names
-                .iter()
-                .position(|n| exe.eq_ignore_ascii_case(n.as_bytes()))
-            {
-                if found.is_none_or(|(best, _)| rank < best) {
-                    found = Some((rank, pe.th32ProcessID));
-                }
-            }
-            if unsafe { Process32Next(snap, &mut pe) } == 0 {
-                break;
-            }
-        }
-    }
-    unsafe { CloseHandle(snap) };
-    found.map(|(rank, pid)| (pid, names[rank]))
-}
+const EXECUTABLES: [&str; 4] = [
+    "RainbowSixGame.exe",
+    "RainbowSix.exe",
+    "RainbowSix_DX11.exe",
+    "RainbowSix_Vulkan.exe",
+];
 
-fn module_info(pid: u32) -> Option<(u64, u32, PathBuf)> {
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) };
-    if snap == INVALID_HANDLE_VALUE {
-        return None;
-    }
-    let mut me: MODULEENTRY32W = unsafe { zeroed() };
-    me.dwSize = size_of::<MODULEENTRY32W>() as u32;
-    let found = unsafe { Module32FirstW(snap, &mut me) } != 0;
-    unsafe { CloseHandle(snap) };
-    if !found {
-        return None;
-    }
-    let path = &me.szExePath;
-    let len = path.iter().position(|&c| c == 0).unwrap_or(path.len());
-    let exe = PathBuf::from(OsString::from_wide(&path[..len]));
-    let dir = match exe.parent() {
-        Some(dir) if exe.is_file() => dir.to_path_buf(),
-        _ => PathBuf::new(),
-    };
-    Some((me.modBaseAddr as u64, me.modBaseSize, dir))
+fn module_path(module: HMODULE) -> PathBuf {
+    let mut path = [0u16; 1024];
+    let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
+    PathBuf::from(OsString::from_wide(&path[..len as usize]))
 }
 
 #[derive(Default)]
 pub struct Engine {
     pub proc: HANDLE,
+    pub(crate) writer: HANDLE,
     pub base: u64,
     pub modsize: u32,
     pub exe: &'static str,
@@ -96,49 +59,51 @@ pub struct Engine {
 
 impl Engine {
     pub fn attach(&mut self) -> bool {
-        let Some((pid, name)) = find_process(&[
-            "RainbowSixGame.exe",
-            "RainbowSix.exe",
-            "RainbowSix_DX11.exe",
-            "RainbowSix_Vulkan.exe",
-        ]) else {
+        let module = unsafe { GetModuleHandleW(core::ptr::null()) };
+        let path = module_path(module);
+        let Some(exe) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| {
+                EXECUTABLES
+                    .into_iter()
+                    .find(|exe| exe.eq_ignore_ascii_case(name))
+            })
+        else {
             return false;
         };
-        let h = unsafe {
+        let writer = unsafe {
             OpenProcess(
-                PROCESS_QUERY_INFORMATION
-                    | PROCESS_VM_READ
-                    | PROCESS_VM_WRITE
-                    | PROCESS_VM_OPERATION
-                    | PROCESS_CREATE_THREAD,
+                PROCESS_VM_OPERATION | PROCESS_VM_WRITE,
                 0,
-                pid,
+                GetCurrentProcessId(),
             )
         };
-        if h.is_null() {
+        if writer.is_null() {
             return false;
         }
-        let Some((base, size, dir)) = module_info(pid) else {
-            unsafe { CloseHandle(h) };
-            return false;
-        };
+        self.writer = writer;
+        self.proc = unsafe { GetCurrentProcess() };
+        self.base = module as u64;
+        let mut header = [0u8; 4];
+        self.read_mem(self.base + 0x3C, &mut header);
+        let size_of_image = self.base + u64::from(u32::from_le_bytes(header)) + 0x50;
+        self.read_mem(size_of_image, &mut header);
         let mut info: PROCESS_BASIC_INFORMATION = unsafe { zeroed() };
         unsafe {
             NtQueryInformationProcess(
-                h,
+                self.proc,
                 ProcessBasicInformation,
                 &mut info as *mut PROCESS_BASIC_INFORMATION as *mut c_void,
                 size_of::<PROCESS_BASIC_INFORMATION>() as u32,
                 core::ptr::null_mut(),
             )
         };
-        self.proc = h;
-        self.base = base;
-        IMAGE_KEY.store(base >> 33, Ordering::Relaxed);
+        IMAGE_KEY.store(self.base >> 33, Ordering::Relaxed);
         PEB_KEY.store(info.PebBaseAddress as u64 >> 12, Ordering::Relaxed);
-        self.modsize = size;
-        self.exe = name;
-        self.dir = dir;
+        self.modsize = u32::from_le_bytes(header);
+        self.exe = exe;
+        self.dir = path.parent().map(PathBuf::from).unwrap_or_default();
         true
     }
 
@@ -159,13 +124,10 @@ impl Engine {
             .map_or(dx, |p| p.alt)
     }
 
-    pub fn process_alive(&self) -> bool {
-        let mut code: u32 = 0;
-        let ok = unsafe { GetExitCodeProcess(self.proc, &mut code) };
-        ok != 0 && code == STILL_ACTIVE as u32
-    }
-
     pub fn read_mem(&self, addr: u64, buf: &mut [u8]) -> usize {
+        if own::holds(addr) {
+            return 0;
+        }
         let mut got: usize = 0;
         unsafe {
             ReadProcessMemory(
@@ -233,7 +195,7 @@ impl Engine {
         let mut wr: usize = 0;
         let ok = unsafe {
             WriteProcessMemory(
-                self.proc,
+                self.writer,
                 addr as usize as *const c_void,
                 bytes.as_ptr() as *const c_void,
                 bytes.len(),
@@ -513,6 +475,7 @@ fn patches_have(feature: &str, build: &str) -> bool {
         .any(|p| p.feature == feature && p.build == build)
 }
 
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 const TREE_NULL: &str = "{\"event\":\"tree\",\"tree\":null}";
 const PLAYLIST_POLL: Duration = Duration::from_millis(100);
 
@@ -6466,9 +6429,15 @@ fn build_profile_tree_json(game: &GameProfile, installed: impl Fn(u64) -> bool) 
     tree_event(&mut roots)
 }
 
+enum Wire {
+    Line(String),
+    Closed(u32),
+}
+
 pub struct Runner {
     eng: Engine,
-    client: TcpStream,
+    client: Option<TcpStream>,
+    session: u32,
     build: &'static str,
     patched: bool,
     pending: bool,
@@ -6496,10 +6465,11 @@ pub struct Runner {
 }
 
 impl Runner {
-    fn new(client: TcpStream) -> Runner {
+    fn new() -> Runner {
         Runner {
             eng: Engine::default(),
-            client,
+            client: None,
+            session: 0,
             build: "",
             patched: false,
             pending: true,
@@ -6528,7 +6498,43 @@ impl Runner {
     }
 
     fn send_line(&self, s: &str) {
-        let _ = (&self.client).write_all(format!("{s}\n").as_bytes());
+        if let Some(mut client) = self.client.as_ref() {
+            let _ = client.write_all(format!("{s}\n").as_bytes());
+        }
+    }
+
+    fn connect(&mut self, wire: &Sender<Wire>) {
+        if self.client.is_some() {
+            return;
+        }
+        let Some(args) = args::read() else {
+            return;
+        };
+        let launcher = SocketAddr::from((Ipv4Addr::LOCALHOST, args.port));
+        let Ok(client) = TcpStream::connect_timeout(&launcher, CONNECT_TIMEOUT) else {
+            return;
+        };
+        let Ok(reader) = client.try_clone() else {
+            return;
+        };
+        self.session += 1;
+        let session = self.session;
+        let wire = wire.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(reader).split(b'\n') {
+                let Ok(line) = line else {
+                    break;
+                };
+                let line = String::from_utf8_lossy(&line).into_owned();
+                if wire.send(Wire::Line(line)).is_err() {
+                    return;
+                }
+            }
+            let _ = wire.send(Wire::Closed(session));
+        });
+        self.client = Some(client);
+        self.lastsig.clear();
+        self.tree_sent = false;
     }
 
     fn apply_static(&self, feature: &str, branch: &str) {
@@ -6727,12 +6733,10 @@ impl Runner {
     }
 
     fn forge_installed(&self, forge: &str) -> bool {
-        self.eng.dir.as_os_str().is_empty()
-            || self
-                .eng
-                .dir
-                .join(format!("datapc64_{forge}.forge"))
-                .is_file()
+        self.eng
+            .dir
+            .join(format!("datapc64_{forge}.forge"))
+            .is_file()
     }
 
     fn briefing_installed(&self, situation: &str) -> bool {
@@ -6740,15 +6744,14 @@ impl Runner {
             return true;
         };
         let video = format!("training_m{number:02}");
-        self.eng.dir.as_os_str().is_empty()
-            || std::fs::read_dir(self.eng.dir.join("videos")).is_ok_and(|files| {
-                files.flatten().any(|file| {
-                    file.file_name()
-                        .to_string_lossy()
-                        .to_ascii_lowercase()
-                        .starts_with(&video)
-                })
+        std::fs::read_dir(self.eng.dir.join("videos")).is_ok_and(|files| {
+            files.flatten().any(|file| {
+                file.file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with(&video)
             })
+        })
     }
 
     fn write_chain(&self, feature: &str, bytes: &[u8]) {
@@ -7596,9 +7599,6 @@ impl Runner {
     }
 
     fn tick(&mut self) {
-        if !self.eng.proc.is_null() && !self.eng.process_alive() {
-            std::process::exit(0);
-        }
         if self.eng.proc.is_null() && !self.eng.attach() {
             return;
         }
@@ -7740,31 +7740,16 @@ impl Runner {
         }
     }
 
-    fn run(&mut self) -> i32 {
-        let Ok(reader) = self.client.try_clone() else {
-            return 1;
-        };
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(reader).split(b'\n') {
-                let Ok(line) = line else {
-                    break;
-                };
-                if tx
-                    .send(String::from_utf8_lossy(&line).into_owned())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
+    fn run(&mut self) {
+        let (wire, lines) = mpsc::channel();
         let mut next = Instant::now();
         let mut poll = Instant::now();
         loop {
-            match rx.recv_timeout(next.min(poll).saturating_duration_since(Instant::now())) {
-                Ok(line) if !line.is_empty() => self.handle_command(&line),
+            match lines.recv_timeout(next.min(poll).saturating_duration_since(Instant::now())) {
+                Ok(Wire::Line(line)) if !line.is_empty() => self.handle_command(&line),
+                Ok(Wire::Closed(session)) if session == self.session => self.client = None,
                 Ok(_) | Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return 0,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
             let now = Instant::now();
             if now >= poll {
@@ -7773,6 +7758,7 @@ impl Runner {
             }
             if now >= next {
                 next = now + Duration::from_secs(1);
+                self.connect(&wire);
                 self.tick();
                 self.push_state();
             }
@@ -7780,17 +7766,8 @@ impl Runner {
     }
 }
 
-pub fn main_entry() -> i32 {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() > 2 && args[1] == "--runtime" {
-        if let Ok(port) = args[2].parse::<u16>() {
-            let Ok(client) = TcpStream::connect(("127.0.0.1", port)) else {
-                return 1;
-            };
-            return Runner::new(client).run();
-        }
-    }
-    2
+pub fn run() {
+    Runner::new().run();
 }
 
 #[cfg(test)]

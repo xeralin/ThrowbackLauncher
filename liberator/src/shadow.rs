@@ -1,25 +1,56 @@
 use core::ffi::c_void;
-use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+use windows_sys::Win32::Foundation::EXCEPTION_ACCESS_VIOLATION;
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
+    EXCEPTION_POINTERS,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, VirtualAllocEx,
-    VirtualFreeEx, VirtualProtectEx, FILE_MAP_READ, FILE_MAP_WRITE, MEM_COMMIT, MEM_RELEASE,
-    MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_READONLY, PAGE_READWRITE,
+    VirtualAllocEx, VirtualFreeEx, VirtualProtectEx, VirtualQuery, MEMORY_BASIC_INFORMATION,
+    MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_READONLY,
 };
-use windows_sys::Win32::System::Threading::{
-    CreateRemoteThread, GetExitCodeThread, WaitForSingleObject, LPTHREAD_START_ROUTINE,
-};
-use windows_sys::{s, w};
 
 use crate::runtime::{Engine, WARMUP_MODE};
 use crate::tables::*;
 
-static SHADOW_DLL: &[u8] = include_bytes!("../shadow/Shadow.dll");
+const EXECUTE_FAULT: usize = 8;
+
+static TEXT_BASE: AtomicU64 = AtomicU64::new(0);
+static TEXT_SIZE: AtomicU64 = AtomicU64::new(0);
+static SHADOW_BASE: AtomicU64 = AtomicU64::new(0);
+
+unsafe extern "system" fn redirect(info: *mut EXCEPTION_POINTERS) -> i32 {
+    let record = &*(*info).ExceptionRecord;
+    if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION
+        || record.ExceptionInformation[0] != EXECUTE_FAULT
+    {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    let context = &mut *(*info).ContextRecord;
+    let text = TEXT_BASE.load(Ordering::Relaxed);
+    let size = TEXT_SIZE.load(Ordering::Relaxed);
+    let shadow = SHADOW_BASE.load(Ordering::Relaxed);
+    if (text..text + size).contains(&context.Rip) {
+        let copy = shadow + (context.Rip - text);
+        let mut region: MEMORY_BASIC_INFORMATION = core::mem::zeroed();
+        let queried = VirtualQuery(
+            copy as *const c_void,
+            &mut region,
+            size_of::<MEMORY_BASIC_INFORMATION>(),
+        );
+        if queried == 0 || region.State != MEM_COMMIT {
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        context.Rip = copy;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    if (shadow..shadow + size).contains(&context.Rip) {
+        context.Rip = text + (context.Rip - shadow);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    EXCEPTION_CONTINUE_SEARCH
+}
 
 pub(crate) fn shadow_regions_for_build(build: &str) -> Option<&'static [ShadowRegion]> {
     SHADOW_SEASONS
@@ -100,56 +131,12 @@ impl Engine {
         0
     }
 
-    fn load_shadow(&self, path: &Path) -> bool {
-        let wpath: Vec<u8> = path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        let rem = self.alloc(wpath.len(), PAGE_READWRITE);
-        if rem == 0 {
-            return false;
-        }
-        let mut ok = false;
-        let mut pending = false;
-        if self.write_mem(rem, &wpath) {
-            let kernel = unsafe { GetModuleHandleA(s!("kernel32.dll")) };
-            let ll = unsafe { GetProcAddress(kernel, s!("LoadLibraryW")) };
-            let start: LPTHREAD_START_ROUTINE = unsafe { std::mem::transmute(ll) };
-            let th = unsafe {
-                CreateRemoteThread(
-                    self.proc,
-                    core::ptr::null(),
-                    0,
-                    start,
-                    rem as usize as *const c_void,
-                    0,
-                    core::ptr::null_mut(),
-                )
-            };
-            if !th.is_null() {
-                pending = unsafe { WaitForSingleObject(th, 10000) } != WAIT_OBJECT_0;
-                if !pending {
-                    let mut ret: u32 = 0;
-                    unsafe { GetExitCodeThread(th, &mut ret) };
-                    ok = ret != 0;
-                }
-                unsafe { CloseHandle(th) };
-            }
-        }
-        if !pending {
-            unsafe { VirtualFreeEx(self.proc, rem as *mut c_void, 0, MEM_RELEASE) };
-        }
-        ok
-    }
-
     pub(crate) fn shadow_arm_pages(&self) {
         for &pa in &self.shadow_pages {
             let mut old: u32 = 0;
             unsafe {
                 VirtualProtectEx(
-                    self.proc,
+                    self.writer,
                     pa as usize as *const c_void,
                     0x1000,
                     PAGE_READONLY,
@@ -291,12 +278,20 @@ impl Engine {
         };
         let mut c: Vec<u8> = vec![0x53, 0x41, 0x50, 0x41, 0x51, 0x57, 0x48, 0x81, 0xEC];
         c.extend_from_slice(&frame.to_le_bytes());
-        c.extend_from_slice(&[0x48 | (gm >> 3), 0x8B, 0xD8 | (gm & 7), 0x80, 0xBB]);
-        c.extend_from_slice(&site.host.to_le_bytes());
+        c.extend_from_slice(&[
+            0x48 | (gm >> 3),
+            0x8B,
+            0xD8 | (gm & 7),
+            0x80,
+            0xBB,
+            0x49,
+            0,
+            0,
+            0,
+        ]);
         c.extend_from_slice(&[0x00, 0x0F, 0x84, 0, 0, 0, 0]);
         let j1 = c.len() - 4;
-        c.extend_from_slice(&[0x48, 0x8B, 0x8B]);
-        c.extend_from_slice(&site.net.to_le_bytes());
+        c.extend_from_slice(&[0x48, 0x8B, 0x8B, 0x40, 0, 0, 0]);
         c.extend_from_slice(&[0x48, 0x85, 0xC9, 0x0F, 0x84, 0, 0, 0, 0]);
         let j2 = c.len() - 4;
         if let [vptr, ctor, fill, msg, send, dtor] = targets[..] {
@@ -310,8 +305,9 @@ impl Engine {
             c.extend_from_slice(&site.playlist.to_le_bytes());
             c.extend_from_slice(&[0x48, 0x8D, 0x4C, 0x24, 0x28, 0xE8]);
             rel(&mut c, fill);
-            c.extend_from_slice(&[0x4C, 0x8D, 0x44, 0x24, 0x20, 0x48, 0x8B, 0x8B]);
-            c.extend_from_slice(&site.net.to_le_bytes());
+            c.extend_from_slice(&[
+                0x4C, 0x8D, 0x44, 0x24, 0x20, 0x48, 0x8B, 0x8B, 0x40, 0, 0, 0,
+            ]);
             c.extend_from_slice(&[0x48, 0x8D, 0x15]);
             rel(&mut c, msg);
             c.push(0xE8);
@@ -331,8 +327,7 @@ impl Engine {
             c.extend_from_slice(&site.playlist.to_le_bytes());
             c.extend_from_slice(&[0x48, 0x8D, 0x4C, 0x24, 0x40, 0xE8]);
             rel(&mut c, fill);
-            c.extend_from_slice(&[0x48, 0x8B, 0x8B]);
-            c.extend_from_slice(&site.net.to_le_bytes());
+            c.extend_from_slice(&[0x48, 0x8B, 0x8B, 0x40, 0, 0, 0]);
             c.extend_from_slice(&[0x48, 0x8B, 0x49, 0x10, 0x48, 0x85, 0xC9, 0x74, 0x00]);
             let j3 = c.len() - 1;
             c.extend_from_slice(&[
@@ -478,65 +473,15 @@ impl Engine {
             return self.release_and_fail(shadow_base);
         }
 
-        let mut payload = [0u8; 32];
-        payload[4..8].copy_from_slice(&3u32.to_le_bytes());
-        payload[8..16].copy_from_slice(&text_base.to_le_bytes());
-        payload[16..24].copy_from_slice(&(text_size as u64).to_le_bytes());
-        payload[24..32].copy_from_slice(&shadow_base.to_le_bytes());
-        let map = unsafe {
-            CreateFileMappingW(
-                INVALID_HANDLE_VALUE,
-                core::ptr::null(),
-                PAGE_READWRITE,
-                0,
-                payload.len() as u32,
-                w!("ShadowRegions"),
-            )
-        };
-        if map.is_null() {
+        TEXT_BASE.store(text_base, Ordering::Relaxed);
+        TEXT_SIZE.store(u64::from(text_size), Ordering::Relaxed);
+        SHADOW_BASE.store(shadow_base, Ordering::Relaxed);
+        if unsafe { AddVectoredExceptionHandler(1, Some(redirect)) }.is_null() {
             return self.release_and_fail(shadow_base);
-        }
-        let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-        let view = unsafe { MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, 0) };
-        if view.Value.is_null() {
-            unsafe { CloseHandle(map) };
-            return self.release_and_fail(shadow_base);
-        }
-        let mut active_delta = reserved_delta;
-        if existed {
-            let mut old = [0u8; 32];
-            unsafe {
-                core::ptr::copy_nonoverlapping(view.Value as *const u8, old.as_mut_ptr(), old.len())
-            };
-            let old_text = u64::from_le_bytes(old[8..16].try_into().unwrap());
-            let old_shadow = u64::from_le_bytes(old[24..32].try_into().unwrap());
-            if old_text != text_base || old_shadow == 0 {
-                unsafe { UnmapViewOfFile(view) };
-                unsafe { CloseHandle(map) };
-                return self.release_and_fail(shadow_base);
-            }
-            active_delta = old_shadow as i64 - old_text as i64;
-        } else {
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    payload.as_ptr(),
-                    view.Value as *mut u8,
-                    payload.len(),
-                )
-            };
-        }
-        unsafe { UnmapViewOfFile(view) };
-        let loaded = existed || shadow_dll_path().is_some_and(|dll| self.load_shadow(&dll));
-        unsafe { CloseHandle(map) };
-        if !loaded || (!existed && !shadow_mapping_held()) {
-            return self.release_and_fail(shadow_base);
-        }
-        if existed {
-            unsafe { VirtualFreeEx(self.proc, shadow_base as *mut c_void, 0, MEM_RELEASE) };
         }
 
         self.shadow_pages.clear();
-        self.shadow_delta = active_delta;
+        self.shadow_delta = reserved_delta;
         for r in regions {
             let pa = self.at(r.offset) & !0xFFFu64;
             let covered = committed.iter().any(|&(b, e)| pa >= b && pa < e);
@@ -546,21 +491,4 @@ impl Engine {
         }
         true
     }
-}
-
-fn shadow_dll_path() -> Option<PathBuf> {
-    let path = std::env::temp_dir().join("Shadow.dll");
-    if std::fs::read(&path).ok().as_deref() != Some(SHADOW_DLL) {
-        std::fs::write(&path, SHADOW_DLL).ok()?;
-    }
-    Some(path)
-}
-
-fn shadow_mapping_held() -> bool {
-    let map = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, w!("ShadowRegions")) };
-    if map.is_null() {
-        return false;
-    }
-    unsafe { CloseHandle(map) };
-    true
 }
