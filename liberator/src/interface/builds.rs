@@ -2,6 +2,7 @@ pub struct Build {
     pub image_size: u32,
     pub pages: Option<Pages>,
     pub flash: Option<Flash>,
+    pub tree: Option<Tree>,
 }
 
 pub struct Pages {
@@ -33,6 +34,23 @@ pub struct Flash {
     pub movie: u32,
     pub tabs_off: u32,
     pub home: bool,
+}
+
+pub struct Tree {
+    pub root: u32,
+    pub multiplayer: Option<u32>,
+    pub custom_game: u32,
+    pub local_portal: Option<u32>,
+    pub kids: u32,
+    pub portal: Option<u32>,
+    pub drop: &'static [u32],
+    pub hook: TreeHook,
+    pub notice: Option<u32>,
+}
+
+pub enum TreeHook {
+    Builder(u32),
+    Fill(u32),
 }
 
 include!("../tables/interface.rs");

@@ -5,10 +5,11 @@ use super::cards::{self, List};
 use super::element::Element;
 use super::home;
 use super::topbar::TopBar;
-use super::{context, in_image, mem, pages};
+use super::{context, in_image, mem, menu_up, pages};
 
 #[derive(Default)]
 struct State {
+    running: bool,
     last: (u64, u64),
     top_bar: TopBar,
     list: Option<List>,
@@ -27,6 +28,10 @@ pub fn after(component: u64) {
 
 impl State {
     fn step(&mut self, component: u64) {
+        if !self.running {
+            self.running = true;
+            menu_up();
+        }
         let pages = pages();
         let Some(state) = mem::read::<u32>(component + u64::from(pages.state)) else {
             return;

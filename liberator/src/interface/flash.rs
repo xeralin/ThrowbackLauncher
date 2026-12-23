@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use windows_sys::Win32::System::Threading::Sleep;
 
 use super::builds::Flash;
@@ -44,6 +46,8 @@ const OFF: [(&str, &str); 15] = [
     ("partyBtnOver", "header"),
     ("instance8", "header"),
 ];
+
+static TILES_UP: AtomicU32 = AtomicU32::new(0);
 
 fn flash() -> &'static Flash {
     context().build.flash.as_ref().unwrap()
@@ -112,6 +116,7 @@ impl Node {
 
 #[derive(Default)]
 struct Walk {
+    tiles: u32,
     nodes: u32,
 }
 
@@ -131,7 +136,7 @@ impl Walk {
     }
 
     fn keep(&mut self, node: Node, name: &Name, above: &Name) {
-        let tile = TILES.iter().any(|tile| name.is(tile));
+        let tile = TILES.iter().position(|tile| name.is(tile));
         let tab = above.is("tabContainer")
             && name
                 .tab()
@@ -139,11 +144,14 @@ impl Walk {
         let off = OFF
             .iter()
             .any(|(wanted, parent)| name.is(wanted) && above.is(parent));
-        if !tile && !tab && !off {
+        if tile.is_none() && !tab && !off {
             return;
         }
-        let away = !tile && node.y() != Some(AWAY);
-        let hide = (off || tile)
+        if let Some(index) = tile {
+            self.tiles |= 1 << index;
+        }
+        let away = tile.is_none() && node.y() != Some(AWAY);
+        let hide = (off || tile.is_some())
             && mem::read::<u32>(node.0 + FLAGS).is_some_and(|flags| flags & SHOWN != 0);
         if away || hide {
             if away {
@@ -180,6 +188,7 @@ pub fn walk() {
                 walk.below(root, &name, 0);
             }
         }
+        TILES_UP.store(walk.tiles, Ordering::Relaxed);
         let now = ticks();
         if walk.nodes != nodes {
             nodes = walk.nodes;
@@ -188,4 +197,8 @@ pub fn walk() {
         let fast = now.wrapping_sub(changed) < FAST_MS;
         unsafe { Sleep(if fast { 1 } else { 8 }) };
     }
+}
+
+pub fn tiles() -> usize {
+    TILES_UP.load(Ordering::Relaxed).count_ones() as usize
 }

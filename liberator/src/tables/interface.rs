@@ -82,6 +82,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y9S4_DX11,
@@ -107,6 +108,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y9S4_DX12,
@@ -132,6 +134,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y9S3_DX11,
@@ -157,6 +160,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y9S3_DX12,
@@ -182,6 +186,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y9S2,
@@ -207,6 +212,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y9S2_VULKAN,
@@ -232,6 +238,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y9S1,
@@ -257,6 +264,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y9S1_VULKAN,
@@ -282,6 +290,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y8S4,
@@ -307,6 +316,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y8S4_VULKAN,
@@ -332,6 +342,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y8S3,
@@ -357,6 +368,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y8S3_VULKAN,
@@ -382,6 +394,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y8S2,
@@ -407,6 +420,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y8S2_VULKAN,
@@ -432,6 +446,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y8S1,
@@ -457,6 +472,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y8S1_VULKAN,
@@ -482,6 +498,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y7S4,
@@ -507,6 +524,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y7S4_VULKAN,
@@ -532,6 +550,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y7S3,
@@ -557,6 +576,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y7S3_VULKAN,
@@ -582,6 +602,7 @@ pub static BUILDS: &[Build] = &[
             third: 0,
         }),
         flash: None,
+        tree: None,
     },
     Build {
         image_size: Y7S2,
@@ -614,6 +635,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0,
             home: false,
         }),
+        tree: None,
     },
     Build {
         image_size: Y7S2_VULKAN,
@@ -646,6 +668,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0,
             home: false,
         }),
+        tree: None,
     },
     Build {
         image_size: Y7S1,
@@ -678,6 +701,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0,
             home: false,
         }),
+        tree: None,
     },
     Build {
         image_size: Y7S1_VULKAN,
@@ -710,6 +734,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0,
             home: false,
         }),
+        tree: None,
     },
     Build {
         image_size: Y6S4,
@@ -742,6 +767,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y6S4_VULKAN,
@@ -774,6 +800,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y6S3,
@@ -806,6 +833,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xF8,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y6S3_VULKAN,
@@ -838,6 +866,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xF8,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y6S2,
@@ -870,6 +899,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xF8,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y6S2_VULKAN,
@@ -902,6 +932,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xF8,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y6S1,
@@ -934,6 +965,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xF8,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y6S1_VULKAN,
@@ -966,6 +998,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xF8,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y5S4,
@@ -998,6 +1031,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y5S4_VULKAN,
@@ -1030,6 +1064,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y5S3,
@@ -1062,6 +1097,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y5S3_VULKAN,
@@ -1094,6 +1130,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y5S2,
@@ -1126,6 +1163,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y5S2_VULKAN,
@@ -1158,6 +1196,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y5S1,
@@ -1190,6 +1229,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y5S1_VULKAN,
@@ -1222,6 +1262,7 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: None,
     },
     Build {
         image_size: Y4S4,
@@ -1233,6 +1274,17 @@ pub static BUILDS: &[Build] = &[
             movie: 0x34062D8,
             tabs_off: 0xFC,
             home: true,
+        }),
+        tree: Some(Tree {
+            root: 0x38FD3C0,
+            multiplayer: None,
+            custom_game: 0x38FB5A0,
+            local_portal: None,
+            kids: 0x50,
+            portal: None,
+            drop: &[0x38F53A0, 0x38F56D0, 0x38F5A00, 0x38F5D30, 0x3919B78, 0x3919168],
+            hook: TreeHook::Fill(0x210),
+            notice: None,
         }),
     },
     Build {
@@ -1246,6 +1298,17 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: Some(Tree {
+            root: 0x38D12C0,
+            multiplayer: None,
+            custom_game: 0x38A6520,
+            local_portal: None,
+            kids: 0x50,
+            portal: None,
+            drop: &[0x38D15B8, 0x38A4928, 0x38D8750, 0x38CE1B0, 0x389CE88, 0x389DE68],
+            hook: TreeHook::Fill(0x210),
+            notice: None,
+        }),
     },
     Build {
         image_size: Y4S2,
@@ -1257,6 +1320,17 @@ pub static BUILDS: &[Build] = &[
             movie: 0x31C3628,
             tabs_off: 0xFC,
             home: true,
+        }),
+        tree: Some(Tree {
+            root: 0x3767D68,
+            multiplayer: None,
+            custom_game: 0x3766E80,
+            local_portal: None,
+            kids: 0x50,
+            portal: None,
+            drop: &[0x375DD38, 0x3743F38, 0x3764ED8, 0x3744238, 0x375ED58],
+            hook: TreeHook::Fill(0x1F8),
+            notice: None,
         }),
     },
     Build {
@@ -1270,6 +1344,17 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: Some(Tree {
+            root: 0x36218C0,
+            multiplayer: None,
+            custom_game: 0x3620D00,
+            local_portal: None,
+            kids: 0x50,
+            portal: None,
+            drop: &[0x36094E8, 0x360AF30, 0x361F470, 0x361F158, 0x360A530],
+            hook: TreeHook::Fill(0x200),
+            notice: None,
+        }),
     },
     Build {
         image_size: Y3S4,
@@ -1281,6 +1366,17 @@ pub static BUILDS: &[Build] = &[
             movie: 0x31BF008,
             tabs_off: 0xF8,
             home: true,
+        }),
+        tree: Some(Tree {
+            root: 0x36FFC80,
+            multiplayer: Some(0x3713BD0),
+            custom_game: 0x3716240,
+            local_portal: None,
+            kids: 0x48,
+            portal: None,
+            drop: &[0x3701628],
+            hook: TreeHook::Fill(0x1F8),
+            notice: None,
         }),
     },
     Build {
@@ -1294,6 +1390,17 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xF8,
             home: true,
         }),
+        tree: Some(Tree {
+            root: 0x329ECF0,
+            multiplayer: Some(0x32A3FA8),
+            custom_game: 0x32A1188,
+            local_portal: None,
+            kids: 0x48,
+            portal: None,
+            drop: &[0x32A48A8],
+            hook: TreeHook::Fill(0x1E8),
+            notice: None,
+        }),
     },
     Build {
         image_size: Y3S2,
@@ -1305,6 +1412,17 @@ pub static BUILDS: &[Build] = &[
             movie: 0x32310E8,
             tabs_off: 0xF8,
             home: true,
+        }),
+        tree: Some(Tree {
+            root: 0x31CDCC8,
+            multiplayer: Some(0x31CD410),
+            custom_game: 0x31D11C8,
+            local_portal: None,
+            kids: 0x38,
+            portal: None,
+            drop: &[0x31CC170],
+            hook: TreeHook::Fill(0x1E0),
+            notice: None,
         }),
     },
     Build {
@@ -1318,6 +1436,17 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xF8,
             home: true,
         }),
+        tree: Some(Tree {
+            root: 0x3083548,
+            multiplayer: Some(0x3135C30),
+            custom_game: 0x3138F68,
+            local_portal: None,
+            kids: 0x30,
+            portal: None,
+            drop: &[0x3081478],
+            hook: TreeHook::Fill(0x1D0),
+            notice: None,
+        }),
     },
     Build {
         image_size: Y2S1,
@@ -1329,6 +1458,17 @@ pub static BUILDS: &[Build] = &[
             movie: 0x2A1D128,
             tabs_off: 0xF8,
             home: true,
+        }),
+        tree: Some(Tree {
+            root: 0x2922298,
+            multiplayer: Some(0x29CED70),
+            custom_game: 0x29D6F28,
+            local_portal: Some(0x10),
+            kids: 0x30,
+            portal: None,
+            drop: &[0x29D0ED0],
+            hook: TreeHook::Fill(0x178),
+            notice: Some(0x149F2C0),
         }),
     },
     Build {
@@ -1342,6 +1482,17 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xF8,
             home: true,
         }),
+        tree: Some(Tree {
+            root: 0x2FAC7B8,
+            multiplayer: Some(0x30439F0),
+            custom_game: 0x30465C8,
+            local_portal: None,
+            kids: 0x30,
+            portal: None,
+            drop: &[0x2FAB930],
+            hook: TreeHook::Fill(0x1B8),
+            notice: None,
+        }),
     },
     Build {
         image_size: Y2S3,
@@ -1353,6 +1504,17 @@ pub static BUILDS: &[Build] = &[
             movie: 0x2FC4CD8,
             tabs_off: 0xF8,
             home: true,
+        }),
+        tree: Some(Tree {
+            root: 0x2F57A40,
+            multiplayer: Some(0x2F5C568),
+            custom_game: 0x2F63CE8,
+            local_portal: None,
+            kids: 0x30,
+            portal: None,
+            drop: &[0x2F56DF8],
+            hook: TreeHook::Fill(0x190),
+            notice: None,
         }),
     },
     Build {
@@ -1366,6 +1528,17 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xF8,
             home: true,
         }),
+        tree: Some(Tree {
+            root: 0x2A3F6C0,
+            multiplayer: Some(0x2A38560),
+            custom_game: 0x2A418C8,
+            local_portal: None,
+            kids: 0x30,
+            portal: None,
+            drop: &[0x2A3AB90],
+            hook: TreeHook::Fill(0x190),
+            notice: None,
+        }),
     },
     Build {
         image_size: Y1S4,
@@ -1377,6 +1550,17 @@ pub static BUILDS: &[Build] = &[
             movie: 0x28DF278,
             tabs_off: 0xFC,
             home: true,
+        }),
+        tree: Some(Tree {
+            root: 0x2896E90,
+            multiplayer: Some(0x2891070),
+            custom_game: 0x2897B50,
+            local_portal: Some(0x10),
+            kids: 0x30,
+            portal: Some(0x10),
+            drop: &[0x289A250, 0x2899AA0, 0x28941F0, 0x2899FF0],
+            hook: TreeHook::Builder(0x12AFD30),
+            notice: None,
         }),
     },
     Build {
@@ -1390,6 +1574,17 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: Some(Tree {
+            root: 0x26C15A0,
+            multiplayer: Some(0x26BCDF0),
+            custom_game: 0x26C2490,
+            local_portal: Some(0x10),
+            kids: 0x30,
+            portal: Some(0x10),
+            drop: &[0x26C4940, 0x26C43E0, 0x26BFEA0, 0x26C46E0],
+            hook: TreeHook::Builder(0x119CEE0),
+            notice: None,
+        }),
     },
     Build {
         image_size: Y1S2,
@@ -1401,6 +1596,17 @@ pub static BUILDS: &[Build] = &[
             movie: 0x26F7018,
             tabs_off: 0xFC,
             home: true,
+        }),
+        tree: Some(Tree {
+            root: 0x26BDFB0,
+            multiplayer: Some(0x26B9820),
+            custom_game: 0x26B7AC0,
+            local_portal: Some(0x8),
+            kids: 0x28,
+            portal: Some(0x8),
+            drop: &[0x26B6160, 0x26BAC80, 0x26BA5E0, 0x26B95C0],
+            hook: TreeHook::Builder(0x11B3790),
+            notice: None,
         }),
     },
     Build {
@@ -1414,6 +1620,17 @@ pub static BUILDS: &[Build] = &[
             tabs_off: 0xFC,
             home: true,
         }),
+        tree: Some(Tree {
+            root: 0x25C4260,
+            multiplayer: Some(0x25BFE60),
+            custom_game: 0x25BE1C0,
+            local_portal: Some(0x8),
+            kids: 0x28,
+            portal: Some(0x8),
+            drop: &[0x25C0460, 0x25C1520, 0x25C0E60, 0x25BFBE0],
+            hook: TreeHook::Builder(0x111EBD0),
+            notice: None,
+        }),
     },
     Build {
         image_size: Y1S0,
@@ -1425,6 +1642,17 @@ pub static BUILDS: &[Build] = &[
             movie: 0x25CD768,
             tabs_off: 0xFC,
             home: true,
+        }),
+        tree: Some(Tree {
+            root: 0x2588170,
+            multiplayer: Some(0x2583FF0),
+            custom_game: 0x2582490,
+            local_portal: Some(0x8),
+            kids: 0x28,
+            portal: Some(0x8),
+            drop: &[0x25845F0, 0x25856B0, 0x2584FF0, 0x2583D70],
+            hook: TreeHook::Builder(0x10F3D10),
+            notice: None,
         }),
     },
 ];

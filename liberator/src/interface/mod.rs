@@ -7,17 +7,21 @@ mod mem;
 mod step;
 mod topbar;
 mod trap;
+mod tree;
 
 use core::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
-use windows_sys::Win32::System::Threading::{CreateThread, Sleep};
+use windows_sys::Win32::System::Threading::{
+    CreateThread, GetCurrentThread, SetThreadPriority, Sleep, THREAD_PRIORITY_BELOW_NORMAL,
+};
 
-use builds::{Build, Pages, BUILDS};
+use builds::{Build, Pages, TreeHook, BUILDS};
 
 pub(crate) struct Context {
     pub base: u64,
@@ -25,6 +29,7 @@ pub(crate) struct Context {
 }
 
 static CONTEXT: OnceLock<Context> = OnceLock::new();
+static MENU_UP: AtomicU32 = AtomicU32::new(0);
 pub(crate) fn context() -> &'static Context {
     CONTEXT.get().unwrap()
 }
@@ -44,6 +49,21 @@ pub(crate) fn in_image(address: u64) -> bool {
 
 pub(crate) fn ticks() -> u32 {
     unsafe { GetTickCount() }
+}
+
+pub(crate) fn menu_up() {
+    let _ = MENU_UP.compare_exchange(0, ticks().max(1), Ordering::Relaxed, Ordering::Relaxed);
+}
+
+fn since(mark: &AtomicU32) -> Option<u32> {
+    match mark.load(Ordering::Relaxed) {
+        0 => None,
+        marked => Some(ticks().wrapping_sub(marked)),
+    }
+}
+
+pub(crate) fn menu_since() -> Option<u32> {
+    since(&MENU_UP)
 }
 
 pub(crate) fn quiet(work: impl FnOnce()) {
@@ -101,7 +121,7 @@ fn work() {
                 watch_pages(build);
             }
         }
-        None => flash::walk(),
+        None => watch_flash(build),
     }
 }
 
@@ -119,13 +139,57 @@ fn unpacked(pages: &Pages) -> bool {
 
 fn watch_pages(build: &'static Build) {
     trap::arm_others();
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
     if build.flash.is_some() {
         spawn(flash::walk);
+    }
+    loop {
+        unsafe { Sleep(500) };
+        tree::apply(false);
+    }
+}
+
+fn watch_flash(build: &'static Build) {
+    let hook = build.tree.as_ref().map(|tree| &tree.hook);
+    let mut filled = false;
+    match hook {
+        Some(&TreeHook::Builder(builder)) => trap::set_return(at(builder)),
+        Some(TreeHook::Fill(_)) => {
+            for _ in 0..2000 {
+                if let Some(fill) = tree::setup() {
+                    trap::set_return(fill);
+                    filled = true;
+                    break;
+                }
+                unsafe { Sleep(5) };
+            }
+        }
+        None => {}
+    }
+    trap::arm_others();
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+    spawn(flash::walk);
+    let mut tick = 0u32;
+    loop {
+        tick = tick.wrapping_add(1);
+        unsafe { Sleep(30) };
+        if tick.is_multiple_of(8) {
+            tree::apply(false);
+            if !filled && matches!(hook, Some(TreeHook::Fill(_))) {
+                filled = tree::setup().is_some();
+            }
+        }
+        let alive = flash::tiles();
+        if alive > 0 {
+            menu_up();
+        }
     }
 }
 
 fn returned(object: u64) {
-    if object != 0 {
+    if context().build.pages.is_none() {
+        tree::built(object);
+    } else if object != 0 {
         step::after(object);
     }
 }

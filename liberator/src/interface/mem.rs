@@ -1,17 +1,23 @@
 use core::arch::global_asm;
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
+use core::ops::Range;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_GUARD_PAGE, EXCEPTION_IN_PAGE_ERROR,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, EXCEPTION_RECORD};
-use windows_sys::Win32::System::Memory::MEM_COMMIT;
+use windows_sys::Win32::System::Memory::{
+    VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_PRIVATE, MEM_RELEASE, MEM_RESERVE,
+    PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
+};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
 use crate::own;
 pub use crate::own::USER_SPACE;
+
+const OBJECT: u64 = 0x100;
 
 global_asm!(
     ".globl interface_guarded",
@@ -54,6 +60,35 @@ global_asm!(
     "mov r10, rsi",
     "mov r11, rdi",
     "lock and dword ptr [rcx], edx",
+    "mov eax, 1",
+    "ret",
+    ".globl interface_swap",
+    "interface_swap:",
+    "mov r10, rsi",
+    "mov r11, rdi",
+    "mov rax, rdx",
+    "lock cmpxchg [rcx], r8",
+    "sete al",
+    "movzx eax, al",
+    "add eax, 1",
+    "ret",
+    ".globl interface_find",
+    "interface_find:",
+    "mov r10, rsi",
+    "mov r11, rdi",
+    "2:",
+    "cmp rcx, rdx",
+    "jae 3f",
+    "mov rax, [rcx]",
+    "add rcx, 8",
+    "cmp rax, r8",
+    "je 4f",
+    "cmp rax, r9",
+    "jne 2b",
+    "4:",
+    "lea rax, [rcx - 8]",
+    "ret",
+    "3:",
     "mov eax, 1",
     "ret",
     ".globl interface_guarded_end",
@@ -121,6 +156,8 @@ extern "C" {
     fn interface_copy(to: *mut u8, from: *const u8, len: usize) -> u32;
     fn interface_or(address: u64, bits: u32) -> u32;
     fn interface_and(address: u64, bits: u32) -> u32;
+    fn interface_swap(address: u64, old: u64, new: u64) -> u32;
+    fn interface_find(start: u64, end: u64, first: u64, second: u64) -> u64;
     fn interface_try(
         work: unsafe extern "C" fn(*mut c_void),
         data: *mut c_void,
@@ -156,7 +193,10 @@ impl<T: Plain, const N: usize> Plain for [T; N] {}
 pub struct Region {
     pub base: u64,
     pub size: usize,
+    pub allocation: u64,
     pub committed: bool,
+    pub readable: bool,
+    pub heap: bool,
 }
 
 pub fn read<T: Plain>(address: u64) -> Option<T> {
@@ -169,6 +209,13 @@ pub fn read<T: Plain>(address: u64) -> Option<T> {
         )
     };
     (copied != 0).then(|| unsafe { value.assume_init() })
+}
+
+pub fn readable(address: u64, len: u64) -> bool {
+    plausible(address)
+        && region(address).is_some_and(|region| {
+            region.readable && address + len <= region.base + region.size as u64
+        })
 }
 
 pub fn pointer(address: u64) -> Option<u64> {
@@ -201,6 +248,34 @@ pub fn clear(address: u64, bits: u32) -> bool {
     unsafe { interface_and(address, !bits) != 0 }
 }
 
+pub fn swap(address: u64, old: u64, new: u64) -> Option<bool> {
+    match unsafe { interface_swap(address, old, new) } {
+        0 => None,
+        done => Some(done == 2),
+    }
+}
+
+pub fn class_copy(class: u64) -> Option<u64> {
+    const LEN: usize = 0x800;
+    let memory = unsafe {
+        VirtualAlloc(
+            core::ptr::null(),
+            0x1000,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        )
+    };
+    if memory.is_null() {
+        return None;
+    }
+    let table = unsafe { core::slice::from_raw_parts_mut(memory.cast::<u8>(), LEN) };
+    if !copy(class - 0x10, table) {
+        unsafe { VirtualFree(memory, 0, MEM_RELEASE) };
+        return None;
+    }
+    Some(memory as u64 + 0x10)
+}
+
 pub fn attempt<F: FnMut()>(mut work: F) -> bool {
     unsafe extern "C" fn run<F: FnMut()>(work: *mut c_void) {
         (*work.cast::<F>())();
@@ -224,8 +299,100 @@ pub fn region(address: u64) -> Option<Region> {
     Some(Region {
         base: found.BaseAddress as u64,
         size: found.RegionSize,
+        allocation: found.AllocationBase as u64,
         committed: found.State == MEM_COMMIT,
+        readable: found.State == MEM_COMMIT
+            && matches!(
+                found.Protect,
+                PAGE_READWRITE
+                    | PAGE_READONLY
+                    | PAGE_EXECUTE_READ
+                    | PAGE_EXECUTE_READWRITE
+                    | PAGE_WRITECOPY
+            ),
+        heap: found.State == MEM_COMMIT
+            && found.Type == MEM_PRIVATE
+            && found.Protect == PAGE_READWRITE,
     })
+}
+
+fn thread() -> [u64; 2] {
+    let marker = 0u8;
+    let block: u64;
+    unsafe {
+        core::arch::asm!(
+            "mov {}, gs:[0x30]",
+            out(reg) block,
+            options(nostack, readonly, preserves_flags)
+        );
+    }
+    [&raw const marker as u64, block]
+        .map(|inside| region(inside).map_or(0, |region| region.allocation))
+}
+
+fn kernel_stack(region: &Region, stamp: u64) -> bool {
+    let end = region.base + region.size as u64;
+    let mut at = end - region.size.min(own::TOP) as u64;
+    for _ in 0..own::SAVED {
+        at = unsafe { interface_find(at, end, stamp, stamp) };
+        if at <= 1 {
+            return false;
+        }
+        at += 8;
+    }
+    true
+}
+
+fn regions(range: Range<u64>) -> impl Iterator<Item = Range<u64>> {
+    let mut address = range.start;
+    let thread = thread();
+    let stamp = own::stamp();
+    core::iter::from_fn(move || {
+        while address < range.end {
+            let region = region(address)?;
+            let start = address.max(region.base);
+            address = region.base + region.size as u64;
+            if region.heap
+                && !thread.contains(&region.allocation)
+                && !own::holds(region.base)
+                && !kernel_stack(&region, stamp)
+            {
+                return Some(start..address.min(range.end));
+            }
+        }
+        None
+    })
+}
+
+pub fn objects(first: u64, second: u64, mut found: impl FnMut(u64, u64)) {
+    each_region(USER_SPACE, 0, first, second, |object, region| {
+        if object + OBJECT > region.end {
+            return;
+        }
+        if let Some(next) = read::<u64>(object + 8).filter(|&next| readable(next, 8)) {
+            found(object, next);
+        }
+    });
+}
+
+fn each_region(
+    range: Range<u64>,
+    offset: u64,
+    first: u64,
+    second: u64,
+    mut found: impl FnMut(u64, &Range<u64>),
+) {
+    for region in regions(range) {
+        let mut at = region.start + offset;
+        loop {
+            let hit = unsafe { interface_find(at, region.end.saturating_sub(7), first, second) };
+            if hit <= 1 {
+                break;
+            }
+            found(hit - offset, &region);
+            at = hit + 8;
+        }
+    }
 }
 
 pub(super) unsafe fn recover(record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> bool {
