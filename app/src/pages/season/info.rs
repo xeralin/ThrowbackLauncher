@@ -2,11 +2,11 @@ use std::borrow::Cow;
 
 use crate::ui::{DATE_FORMAT, px, units};
 use backend::env::IS_WINDOWS;
-use chrono::DateTime;
 use gpui::{
     AnyElement, App, Context, Div, IntoElement, ObjectFit, ParentElement, Pixels, SharedString,
     Styled, StyledImage, Window, div, img, prelude::FluentBuilder,
 };
+use jiff::Timestamp;
 
 use super::SeasonPage;
 use crate::data::liberator_builds::events;
@@ -147,8 +147,8 @@ fn cell(content: impl IntoElement) -> Div {
 }
 
 fn built(stamp: u32) -> Option<String> {
-    let built = DateTime::from_timestamp(i64::from(stamp), 0)?;
-    Some(built.format(DATE_FORMAT).to_string())
+    let built = Timestamp::from_second(i64::from(stamp)).ok()?;
+    Some(built.strftime(DATE_FORMAT).to_string())
 }
 
 fn occasions(names: &[&str]) -> Option<Cow<'static, str>> {

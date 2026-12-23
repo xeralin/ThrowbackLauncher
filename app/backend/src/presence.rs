@@ -4,8 +4,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
-use chrono::Utc;
-
 use crate::manifest::{Download, resolve_install};
 #[cfg(not(test))]
 use crate::rpc::Presence;
@@ -76,7 +74,7 @@ fn run(feed: &Receiver<Option<String>>, downloads: &[Download], folder: Option<S
     loop {
         if let Some(folder) = change.take() {
             let season = folder.and_then(|folder| resolve_install(&folder, downloads));
-            session.show(season, Utc::now().timestamp());
+            session.show(season, jiff::Timestamp::now().as_second());
         }
         let next = match session.step() {
             Some(wait) => feed.recv_timeout(wait),

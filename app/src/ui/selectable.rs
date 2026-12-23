@@ -7,9 +7,9 @@ use crate::ui::px;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, DispatchPhase, Div, Element, ElementId,
     Entity, FocusHandle, Global, GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior,
-    InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollHandle,
-    SharedString, Styled, StyledText, TextLayout, WeakEntity, Window, canvas, point,
+    InspectorElementId, InteractiveElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollHandle, SharedString, Styled,
+    StyledText, TextLayout, WeakEntity, Window, canvas, point,
 };
 
 use crate::ui::input::{Copy, SelectAll};
@@ -331,14 +331,6 @@ pub fn selectable(
     }
 }
 
-impl IntoElement for SelectableText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for SelectableText {
     type RequestLayoutState = StyledText;
     type PrepaintState = Option<Hitbox>;
@@ -415,7 +407,9 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use gpui::{Modifiers, StatefulInteractiveElement, TestAppContext, VisualTestContext, div};
+    use gpui::{
+        IntoElement, Modifiers, StatefulInteractiveElement, TestAppContext, VisualTestContext, div,
+    };
 
     use super::*;
     use crate::ui::button::icon_button;

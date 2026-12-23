@@ -9,14 +9,15 @@ testing = []
 [dependencies]
 anyhow = "1"
 blake2 = "0.10"
-chrono.workspace = true
+jiff.workspace = true
 regex = "1"
 serde.workspace = true
 serde_json.workspace = true
 shlex = "2"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 toml = { version = "0.8", features = ["preserve_order"] }
-ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier", "socks-proxy", "win-system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier", "socks-proxy", "win-system-proxy"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]

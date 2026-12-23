@@ -75,14 +75,6 @@ impl View {
     }
 }
 
-impl IntoElement for View {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for View {
     type RequestLayoutState = ();
     type PrepaintState = ();

@@ -16,7 +16,7 @@ pub fn watch(key: &str, cx: &mut App) {
     .detach();
     cx.spawn(async move |cx| {
         while wakes.recv().await.is_ok() {
-            cx.update(crate::show_window);
+            cx.update(crate::show_window).await;
         }
     })
     .detach();

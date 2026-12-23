@@ -624,8 +624,6 @@ mod tests {
         use std::os::unix::process::{CommandExt, ExitStatusExt};
         use std::process::{Child, Command, Stdio};
 
-        use chrono::Utc;
-
         use super::*;
 
         struct Fake(Child);
@@ -739,12 +737,16 @@ mod tests {
         #[test]
         fn the_start_time_is_the_earliest_process_start() {
             let stage = Stage::new();
-            let before = Utc::now().timestamp();
+            let before = jiff::Timestamp::now().as_second();
             let first = Fake::start(Path::new("sleep"), &stage.root, &[]);
             let second = Fake::start(Path::new("sleep"), &stage.root, &[]);
             let early = game_started(&[first.pid()]).unwrap();
             let late = game_started(&[second.pid()]).unwrap();
-            assert!(before - 2 <= early && early <= late && late <= Utc::now().timestamp() + 1);
+            assert!(
+                before - 2 <= early
+                    && early <= late
+                    && late <= jiff::Timestamp::now().as_second() + 1
+            );
             assert_eq!(game_started(&[second.pid(), first.pid()]), Some(early));
             assert_eq!(game_started(&[u32::MAX, second.pid(), 0]), Some(late));
             assert_eq!(game_started(&[]), None);

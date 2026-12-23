@@ -52,7 +52,7 @@ pub fn init(errors_file: PathBuf) {
 }
 
 fn record(line: &str) {
-    let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    let stamp = jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S");
     with_log(|log| write(log, &stamp.to_string(), line));
 }
 

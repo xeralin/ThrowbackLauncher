@@ -52,7 +52,7 @@ fn follow<Handle: 'static>(
         let mut icon = None;
         while let Ok(event) = events.recv().await {
             match event {
-                Event::Open => cx.update(crate::show_window),
+                Event::Open => cx.update(crate::show_window).await,
                 Event::Quit => cx.update(|cx| cx.quit()),
                 Event::Wanted(wanted) => {
                     drop(icon.take());

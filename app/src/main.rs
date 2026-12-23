@@ -21,8 +21,8 @@ use backend::env::{APP_NAME, DIR_NAME, IS_WINDOWS, Paths, RELAUNCH_ARG, UNINSTAL
 use backend::instance::Lock;
 use backend::settings::Settings;
 use gpui::{
-    App, AppContext, Global, Pixels, TextRenderingMode, TitlebarOptions, Window, WindowBounds,
-    WindowDecorations, WindowOptions, px, size,
+    App, AppContext, Global, Pixels, Task, TextRenderingMode, TitlebarOptions, Window,
+    WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
 
 const RELAUNCH_WAIT: Duration = Duration::from_secs(30);
@@ -43,7 +43,7 @@ fn init(cx: &mut App) {
     ui::init(cx);
 }
 
-fn open_window(cx: &mut App) {
+fn open_window(cx: &mut App) -> Task<()> {
     let least = size(ui::px(LEAST.0), ui::px(LEAST.1));
     let (bounds, place) = match cx.try_global::<Closed>() {
         Some(closed) => (closed.bounds, closed.place.clone()),
@@ -62,7 +62,10 @@ fn open_window(cx: &mut App) {
                 )
             });
             let extent = ui::frame::framed(extent);
-            (WindowBounds::centered(extent, cx), shell::Place::default())
+            (
+                WindowBounds::centered(None, extent, cx),
+                shell::Place::default(),
+            )
         }
     };
     let options = WindowOptions {
@@ -78,17 +81,22 @@ fn open_window(cx: &mut App) {
         app_id: Some(DIR_NAME.into()),
         ..Default::default()
     };
-    let opened = cx.open_window(options, |window, cx| {
+    let opened = cx.open_window(options, move |window, cx| {
         window.on_window_should_close(cx, |window, cx| {
             remember(window, cx);
             true
         });
         cx.new(|cx| shell::Shell::new(place, window, cx))
     });
-    if let Err(error) = opened {
-        backend::log::fail("Window creation failed", format!("{error:#}"));
-        cx.quit();
-    }
+    cx.spawn(async move |cx| match opened.await {
+        Ok(window) => {
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        }
+        Err(error) => {
+            backend::log::fail("Window creation failed", format!("{error:#}"));
+            cx.update(|cx| cx.quit());
+        }
+    })
 }
 
 fn remember(window: &mut Window, cx: &mut App) {
@@ -105,14 +113,31 @@ fn close_window(window: &mut Window, cx: &mut App) {
     window.remove_window();
 }
 
-fn show_window(cx: &mut App) {
+fn show_window(cx: &mut App) -> Task<()> {
     cx.activate(true);
-    if cx.windows().is_empty() {
-        open_window(cx);
-    }
-    if let Some(window) = cx.windows().first() {
-        let _ = window.update(cx, |_, window, _| window.activate_window());
-    }
+    let Some(window) = cx.windows().first().copied() else {
+        return open_window(cx);
+    };
+    let _ = window.update(cx, |_, window, _| window.activate_window());
+    Task::ready(())
+}
+
+fn start(windows: bool, cx: &mut App) {
+    let shown = show_window(cx);
+    cx.spawn(async move |cx| {
+        shown.await;
+        cx.update(|cx| {
+            model::Launcher::handle(cx).update(cx, |launcher, cx| {
+                if let Some(warning) = launcher.settings.warning() {
+                    ui::toast::show(warning.to_owned(), None, cx);
+                }
+                launcher.announce_update_outcome(cx);
+                launcher.check_updates(false, cx);
+                launcher.prepare_liberator(windows, cx);
+            });
+        });
+    })
+    .detach();
 }
 
 fn run(launch: impl FnOnce(&mut App) + 'static) {
@@ -124,9 +149,6 @@ fn run(launch: impl FnOnce(&mut App) + 'static) {
         }
         init(cx);
         launch(cx);
-        if cx.windows().is_empty() {
-            std::process::exit(1);
-        }
     });
 }
 
@@ -212,17 +234,9 @@ fn main() {
             async {}
         })
         .detach();
-        show_window(cx);
+        start(IS_WINDOWS, cx);
         instance::watch(&instance_key, cx);
         tray::init(cx);
-        model::Launcher::handle(cx).update(cx, |launcher, cx| {
-            if let Some(warning) = launcher.settings.warning() {
-                ui::toast::show(warning.to_owned(), None, cx);
-            }
-            launcher.announce_update_outcome(cx);
-            launcher.check_updates(false, cx);
-            launcher.prepare_liberator(IS_WINDOWS, cx);
-        });
     });
 }
 
@@ -232,17 +246,7 @@ mod tests {
 
     use super::*;
 
-    fn shown(cx: &mut TestAppContext) -> AnyWindowHandle {
-        cx.update(show_window);
-        cx.run_until_parked();
-        let [window] = cx.windows()[..] else {
-            panic!("one window");
-        };
-        window
-    }
-
-    #[gpui::test]
-    fn the_window_comes_back_as_it_was_closed(cx: &mut TestAppContext) {
+    fn prepare(cx: &mut TestAppContext) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path().join("asset"), dir.path().join("data"));
         std::fs::create_dir_all(&paths.data_root).unwrap();
@@ -250,8 +254,39 @@ mod tests {
         cx.update(|cx| {
             init(cx);
             let store = Settings::load(&paths).unwrap();
-            model::Launcher::new(paths, store, backend::manifest::downloads()).init(cx);
+            let mut launcher = model::Launcher::new(paths, store, backend::manifest::downloads());
+            launcher.update = model::update::Updater::busy_now();
+            launcher.init(cx);
         });
+        dir
+    }
+
+    fn only(cx: &mut TestAppContext) -> AnyWindowHandle {
+        cx.run_until_parked();
+        let [window] = cx.windows()[..] else {
+            panic!("one window");
+        };
+        window
+    }
+
+    fn shown(cx: &mut TestAppContext) -> AnyWindowHandle {
+        cx.update(show_window).detach();
+        only(cx)
+    }
+
+    #[gpui::test]
+    fn the_first_start_on_windows_asks_for_an_exclusion(cx: &mut TestAppContext) {
+        let _dir = prepare(cx);
+        cx.update(|cx| start(true, cx));
+        let window = only(cx);
+        let mut cx = VisualTestContext::from_window(window, cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("Cancel").is_some());
+    }
+
+    #[gpui::test]
+    fn the_window_comes_back_as_it_was_closed(cx: &mut TestAppContext) {
+        let _dir = prepare(cx);
         let state = |window: AnyWindowHandle, cx: &mut TestAppContext| {
             let read = |_, window: &mut Window, cx: &mut App| {
                 let shell = window.root::<shell::Shell>().flatten().unwrap();

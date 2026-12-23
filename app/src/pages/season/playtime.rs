@@ -1,7 +1,8 @@
 use crate::ui::{DATE_FORMAT, px, units};
 use backend::manifest::SeasonEntry;
-use chrono::{Local, TimeZone};
 use gpui::{Div, IntoElement, ParentElement, Pixels, Styled, div, prelude::FluentBuilder};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use super::manage::format_playtime;
 use crate::model::launch::PlaytimeEntry;
@@ -41,8 +42,10 @@ fn corner_free<T>(rows: &[Vec<T>], columns: u16) -> bool {
 }
 
 fn since(seconds: i64) -> String {
-    let day = Local.timestamp_opt(seconds, 0).single();
-    day.map(|day| day.format(DATE_FORMAT).to_string())
+    let day = Timestamp::from_second(seconds).ok();
+    let local = day.map(|day| day.to_zoned(TimeZone::system()));
+    local
+        .map(|day| day.strftime(DATE_FORMAT).to_string())
         .unwrap_or_default()
 }
 

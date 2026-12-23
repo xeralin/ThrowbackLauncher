@@ -31,6 +31,8 @@ const PICTURE_LIMIT: u64 = 8 * 1024 * 1024;
 static CACHE_LOCK: Mutex<()> = Mutex::new(());
 
 static AGENT: LazyLock<Agent> = LazyLock::new(|| {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     Agent::config_builder()
         .tls_config(
             TlsConfig::builder()

@@ -5,13 +5,14 @@ use std::time::{Duration, Instant};
 
 use crate::ui::{DATE_FORMAT, px};
 use backend::update::{Component, Failure, Release};
-use chrono::{DateTime, Local};
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, Deferred, Div, ElementId, Entity, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Transformation, Window, canvas, div,
     linear_color_stop, linear_gradient, prelude::FluentBuilder, radians,
 };
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 
 use crate::model::Launcher;
 use crate::model::update::Updater;
@@ -87,9 +88,9 @@ fn report(failure: Option<&Failure>, found: bool, manual: bool) -> Option<Report
 }
 
 fn release_date(date: &str) -> Option<SharedString> {
-    let moment = DateTime::parse_from_rfc3339(date).ok()?;
-    let local = moment.with_timezone(&Local);
-    Some(local.format(DATE_FORMAT).to_string().into())
+    let moment: Timestamp = date.parse().ok()?;
+    let local = moment.to_zoned(TimeZone::system());
+    Some(local.strftime(DATE_FORMAT).to_string().into())
 }
 
 fn spin(serial: usize, window: &mut Window, cx: &mut App) -> f32 {

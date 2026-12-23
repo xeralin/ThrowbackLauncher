@@ -214,14 +214,6 @@ pub fn truncate(content: impl Into<SharedString>) -> impl IntoElement {
     Truncate(content.into())
 }
 
-impl IntoElement for Truncate {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Truncate {
     type RequestLayoutState = ();
     type PrepaintState = ShapedLine;

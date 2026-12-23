@@ -44,7 +44,13 @@ pub fn show(message: String) -> ! {
             ..Default::default()
         };
         let message = SharedString::from(message);
-        let _ = cx.open_window(options, |_, cx| cx.new(|_| Failure(message)));
+        let opened = cx.open_window(options, move |_, cx| cx.new(|_| Failure(message)));
+        cx.spawn(async move |cx| {
+            if opened.await.is_err() {
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.activate(true);
     });
     std::process::exit(1)
