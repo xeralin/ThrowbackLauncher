@@ -417,7 +417,8 @@ impl Meeting {
         };
         for post in &mut self.posts {
             if due(post.at, CHECK) {
-                self.dht.get(post.mailbox.record, now);
+                let last = post.last.as_ref().map(|(seq, _)| *seq);
+                self.dht.follow(post.mailbox.record, last, now);
                 post.at = Some(now);
             }
             if due(post.published, REPUBLISH) || (post.failed && due(post.published, SPACING)) {
@@ -440,7 +441,7 @@ impl Meeting {
         if let Some(visit) = self.visit.as_mut() {
             match &visit.reached {
                 None if due(visit.checked, CHECK) => {
-                    self.dht.get(visit.host.record, now);
+                    self.dht.follow(visit.host.record, Some(0), now);
                     self.dht.get(visit.mailbox.record, now);
                     visit.checked = Some(now);
                 }
@@ -458,7 +459,7 @@ impl Meeting {
                         visit.sent.clone_from(&self.addresses);
                     }
                     if due(visit.checked, CHECK) {
-                        self.dht.get(reply.record, now);
+                        self.dht.follow(reply.record, Some(visit.heard), now);
                         visit.checked = Some(now);
                     }
                 }
@@ -492,7 +493,8 @@ impl Meeting {
                 .asked
                 .is_none_or(|at| now.duration_since(at) >= partner.pause);
             if down && due {
-                self.dht.get(partner.theirs.record, now);
+                self.dht
+                    .follow(partner.theirs.record, Some(partner.seen), now);
                 partner.pause = match partner.asked {
                     None => RETRY,
                     Some(_) => (partner.pause * 2).min(PATIENCE),
@@ -575,7 +577,13 @@ impl Meeting {
                 let (player, addresses) = self.learn(key, &item)?;
                 Some(Found::Partner(player, addresses))
             }
-            Done::Got(_, None) => None,
+            Done::Got(key, None) => {
+                let mut posts = self.posts.iter_mut();
+                if let Some(post) = posts.find(|post| post.mailbox.record == key) {
+                    post.last.get_or_insert_default();
+                }
+                None
+            }
             Done::Put(key, stored, ahead) => {
                 let mine = |visit: &&mut Visit| visit.mailbox.record == key;
                 if let Some(visit) = self.visit.as_mut().filter(mine) {
@@ -1129,8 +1137,12 @@ mod tests {
             Some(Found::Joiner(token, letter)) => token == TOKEN && letter.key == joiner.key(),
             _ => false,
         };
+        assert_eq!(host.posts[0].last, None);
+        assert_eq!(host.settle(Done::Got(record, None)), None);
+        assert_eq!(host.posts[0].last, Some((0, Vec::new())));
         let fresh = unix();
         assert!(handed(host.settle(Done::Got(record, letter(1, fresh)))));
+        assert_eq!(host.settle(Done::Got(record, None)), None);
         assert_eq!(host.settle(Done::Got(record, letter(1, fresh))), None);
         assert!(handed(host.settle(Done::Got(record, letter(2, fresh)))));
         let far = unix() + 3 * SKEW;

@@ -22,6 +22,7 @@ const NEAREST_LIFE: Duration = Duration::from_secs(5 * 60);
 
 type Nodes = Vec<(SocketAddrV4, [u8; 20])>;
 const REQUEST: Duration = Duration::from_secs(1);
+const LATE: Duration = Duration::from_millis(500);
 const DEADLINE: Duration = Duration::from_secs(20);
 const STORE: Duration = Duration::from_secs(3);
 const VALUE_LIMIT: usize = 1000;
@@ -74,10 +75,17 @@ struct Candidate {
     state: State,
 }
 
+impl Candidate {
+    fn late(&self, now: Instant) -> bool {
+        matches!(self.state, State::Asked(_, at, _) if now >= at + LATE)
+    }
+}
+
 struct Query {
     key: [u8; 32],
     target: [u8; 20],
     store: Option<Item>,
+    told: Option<i64>,
     found: Option<Item>,
     candidates: Vec<Candidate>,
     deadline: Option<Instant>,
@@ -328,8 +336,10 @@ impl Query {
             .sort_by_key(|candidate| (candidate.id.is_none(), distance(&candidate.id, &target)));
     }
 
-    fn closest(&mut self) -> impl Iterator<Item = &mut Candidate> {
-        let live = |candidate: &&mut Candidate| !matches!(candidate.state, State::Failed);
+    fn closest(&mut self, now: Instant) -> impl Iterator<Item = &mut Candidate> {
+        let live = move |candidate: &&mut Candidate| {
+            !matches!(candidate.state, State::Failed) && !candidate.late(now)
+        };
         self.candidates.iter_mut().filter(live).take(CLOSEST)
     }
 
@@ -343,10 +353,12 @@ impl Query {
         }
     }
 
-    fn settled(&mut self) -> bool {
+    fn settled(&mut self, now: Instant) -> bool {
         let pending =
             |candidate: &mut Candidate| matches!(candidate.state, State::Fresh | State::Asked(..));
-        !self.closest().any(pending)
+        let late = self.candidates.iter().any(|candidate| candidate.late(now));
+        let short = self.closest(now).count() < CLOSEST;
+        !self.closest(now).any(pending) && !(late && short)
     }
 }
 
@@ -389,9 +401,13 @@ impl Dht {
     }
 
     pub fn get(&mut self, key: [u8; 32], now: Instant) {
+        self.follow(key, None, now);
+    }
+
+    pub fn follow(&mut self, key: [u8; 32], told: Option<i64>, now: Instant) {
         let running = |query: &Query| query.key == key && query.store.is_none();
         if !self.queries.iter().any(running) {
-            self.start(key, None, now);
+            self.start(key, None, told, now);
         }
     }
 
@@ -407,10 +423,10 @@ impl Dht {
     pub fn put(&mut self, item: Item, now: Instant) {
         self.queries
             .retain(|query| query.key != item.key || query.store.is_none());
-        self.start(item.key, Some(item), now);
+        self.start(item.key, Some(item), None, now);
     }
 
-    fn start(&mut self, key: [u8; 32], store: Option<Item>, now: Instant) {
+    fn start(&mut self, key: [u8; 32], store: Option<Item>, told: Option<i64>, now: Instant) {
         let fresh = |(held, at, _): &&([u8; 32], Instant, _)| {
             *held == key && now.duration_since(*at) < NEAREST_LIFE
         };
@@ -419,6 +435,7 @@ impl Dht {
             key,
             target: target(&key),
             store,
+            told,
             found: None,
             candidates: Vec::new(),
             deadline: None,
@@ -570,13 +587,21 @@ impl Dht {
         self.queries.retain_mut(|query| {
             for candidate in &mut query.candidates {
                 if let State::Asked(_, at, heard) = candidate.state
-                    && now >= at + REQUEST
+                    && now >= at + LATE
                 {
-                    candidate.state = State::Failed;
                     if answers > heard {
                         silent.push(candidate.address);
                     }
+                    if now >= at + REQUEST {
+                        candidate.state = State::Failed;
+                    }
                 }
+            }
+            let told = query.told;
+            let newer = |item: &&Item| told.is_some_and(|told| item.seq > told);
+            if let Some(item) = query.found.as_ref().filter(newer) {
+                query.told = Some(item.seq);
+                done.push(Done::Got(query.key, Some(item.clone())));
             }
             if let Some(until) = query.storing {
                 if now < until {
@@ -593,7 +618,7 @@ impl Dht {
                 done.push(Done::Put(query.key, stored.count(), ahead));
                 return false;
             }
-            if query.settled() || query.deadline.is_some_and(|deadline| now >= deadline) {
+            if query.settled(now) || query.deadline.is_some_and(|deadline| now >= deadline) {
                 let answered = query.candidates.iter();
                 let answered =
                     answered.filter(|candidate| matches!(candidate.state, State::Answered(_)));
@@ -625,14 +650,16 @@ impl Dht {
                 query.storing = Some(now + STORE);
                 return true;
             }
-            let asked = |candidate: &Candidate| matches!(candidate.state, State::Asked(..));
+            let asked = |candidate: &Candidate| {
+                matches!(candidate.state, State::Asked(..)) && !candidate.late(now)
+            };
             let mut flying = query
                 .candidates
                 .iter()
                 .filter(|candidate| asked(candidate))
                 .count();
             let target = query.target;
-            for candidate in query.closest() {
+            for candidate in query.closest(now) {
                 if flying < ALPHA && flight < FLIGHT && matches!(candidate.state, State::Fresh) {
                     let transaction = draw(&secret, &mut counter);
                     send(candidate.address, &get(&id, &target, transaction));
@@ -946,6 +973,87 @@ pub mod tests {
             swarm.run(&mut reader, &mut now),
             [Done::Got(newer.key, Some(newer))]
         );
+    }
+
+    #[test]
+    fn a_followed_item_is_told_while_silent_nodes_are_still_awaited() {
+        let mut swarm = Swarm::new(6);
+        let item = signed(5, 2, b"new");
+        swarm.nodes[4].stored = vec![item.clone()];
+        swarm.mute = vec![swarm.nodes[0].address];
+        let found = || Done::Got(item.key, Some(item.clone()));
+        for (told, early) in [(Some(1), true), (Some(2), false), (None, false)] {
+            let mut now = Instant::now();
+            let mut reader = Dht::new([7; 20], [7; 32]);
+            reader.boot(swarm.nodes.iter().map(|node| node.address).collect());
+            reader.follow(item.key, told, now);
+            let mut asked = Vec::new();
+            reader.tick(now, &mut |to, bytes| asked.push((to, bytes.to_vec())));
+            for (to, bytes) in asked {
+                if let Some(answer) = swarm.answer(to, &bytes) {
+                    reader.datagram(to, &answer, now);
+                }
+            }
+            let first = reader.tick(now, &mut |_, _| {});
+            assert_eq!(first, early.then(found).into_iter().collect::<Vec<_>>());
+            assert_eq!(reader.tick(now, &mut |_, _| {}), []);
+            now += REQUEST;
+            assert_eq!(swarm.run(&mut reader, &mut now), [found()]);
+        }
+    }
+
+    #[test]
+    fn silent_nodes_hold_a_lookup_up_only_briefly() {
+        let mut swarm = Swarm::new(40);
+        let item = signed(5, 42, b"addresses");
+        let target = target(&item.key);
+        swarm
+            .nodes
+            .sort_by_key(|node| distance(&Some(node.id), &target));
+        let (silent, others) = swarm.nodes.split_at_mut(CLOSEST);
+        swarm.mute = silent.iter().map(|node| node.address).collect();
+        for holder in &mut others[..CLOSEST] {
+            holder.stored = vec![item.clone()];
+        }
+        let start = Instant::now();
+        let mut now = start;
+        let mut reader = Dht::new([7; 20], [7; 32]);
+        for node in swarm.nodes.iter().rev() {
+            reader.heard_from(node.address, node.id);
+        }
+        reader.get(item.key, now);
+        assert_eq!(
+            swarm.run(&mut reader, &mut now),
+            [Done::Got(item.key, Some(item))]
+        );
+        assert!(now <= start + REQUEST);
+        let mut known = reader.known.iter();
+        assert!(known.all(|(address, _)| !swarm.mute.contains(address)));
+    }
+
+    #[test]
+    fn a_slow_answer_counts_while_fewer_than_eight_nodes_have_answered() {
+        let mut swarm = Swarm::new(12);
+        let item = signed(5, 42, b"addresses");
+        for node in &mut swarm.nodes {
+            node.stored = vec![item.clone()];
+        }
+        let mut now = Instant::now();
+        let mut reader = Dht::new([7; 20], [7; 32]);
+        reader.boot(vec![swarm.nodes[0].address]);
+        reader.get(item.key, now);
+        let (mut under_way, mut done) = (Vec::new(), Vec::new());
+        while done.is_empty() {
+            now += LATE / 5;
+            done = reader.tick(now, &mut |to, bytes| {
+                under_way.push((now + LATE + LATE / 2, to, bytes.to_vec()));
+            });
+            for (_, to, bytes) in under_way.extract_if(.., |(at, ..)| *at <= now) {
+                let answer = swarm.answer(to, &bytes).unwrap();
+                reader.datagram(to, &answer, now);
+            }
+        }
+        assert_eq!(done, [Done::Got(item.key, Some(item))]);
     }
 
     #[test]
