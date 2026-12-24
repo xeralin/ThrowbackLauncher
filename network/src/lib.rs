@@ -45,6 +45,7 @@ const RESOLVE: Duration = Duration::from_secs(60);
 const BOOT_POLL: Duration = Duration::from_secs(1);
 const DATAGRAM_LIMIT: usize = 2048;
 const FRAME_LIMIT: usize = 2048;
+const HOPS: u32 = 5;
 const FIRST_PORT: u16 = 49152;
 const PORT_SPAN: u16 = 16384;
 
@@ -168,6 +169,13 @@ impl Wire for Io<'_> {
             (SocketAddr::V6(to), Some(socket)) => source::send(socket, to, datagram, self.origin),
             (SocketAddr::V6(_), None) => {}
         }
+    }
+
+    fn open(&mut self, to: SocketAddr, datagram: &[u8]) {
+        let usual = self.v4.ttl();
+        let _ = self.v4.set_ttl(HOPS);
+        self.send(to, datagram);
+        let _ = usual.and_then(|usual| self.v4.set_ttl(usual));
     }
 
     fn deliver(&mut self, frame: &[u8]) {
@@ -799,6 +807,7 @@ mod tests {
 
     use crate::adapter::memory::Memory;
     use crate::book::Book;
+    use crate::core::Wire;
     use crate::dht::tests::Swarm;
     use crate::filter::DISCOVERY;
     use crate::invite;
@@ -807,8 +816,8 @@ mod tests {
     use crate::packet::{self, ETHERNET, EVERYONE};
     use crate::players::{NETWORKS, Roster};
     use crate::{
-        Client, Config, DATAGRAM_LIMIT, Fault, Key, Link, Network, Player, Refusal, Routes, Update,
-        View,
+        Client, Config, DATAGRAM_LIMIT, Fault, HOPS, Io, Key, Link, Network, Player, Refusal,
+        Routes, Update, View,
     };
 
     const PATIENCE: Duration = Duration::from_secs(20);
@@ -985,6 +994,29 @@ mod tests {
             self.client.close();
             fs::remove_dir_all(self.folder).unwrap();
         }
+    }
+
+    #[test]
+    fn a_short_range_datagram_leaves_the_usual_range_of_the_socket_as_it_was() {
+        let bound = || UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let (v4, near) = (bound(), bound());
+        near.set_read_timeout(Some(PATIENCE)).unwrap();
+        let usual = v4.ttl().unwrap();
+        assert!(usual > HOPS);
+        let mut io = Io {
+            v4: &v4,
+            v6: None,
+            origin: None,
+            adapter: None,
+        };
+        io.open(near.local_addr().unwrap(), b"open");
+        let mut datagram = [0; DATAGRAM_LIMIT];
+        let (length, from) = near.recv_from(&mut datagram).unwrap();
+        assert_eq!(
+            (&datagram[..length], from),
+            (&b"open"[..], v4.local_addr().unwrap())
+        );
+        assert_eq!(v4.ttl().unwrap(), usual);
     }
 
     #[test]

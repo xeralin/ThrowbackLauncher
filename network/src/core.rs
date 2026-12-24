@@ -66,6 +66,7 @@ const INDEX_CONTEXT: &[u8] = b"throwback network index";
 
 pub trait Wire {
     fn send(&mut self, to: SocketAddr, datagram: &[u8]);
+    fn open(&mut self, to: SocketAddr, datagram: &[u8]);
     fn deliver(&mut self, frame: &[u8]);
 }
 
@@ -2249,8 +2250,12 @@ impl Core {
         self.punches.retain(|punch| punch.until > now);
         for punch in self.punches.iter_mut().filter(|punch| now >= punch.next) {
             punch.next = now + BEAT;
+            let early = punch.until.duration_since(now) > PUNCH_LIFE / 2;
             for target in &punch.targets {
-                wire.send(*target, &PUNCH);
+                match early {
+                    true => wire.open(*target, &PUNCH),
+                    false => wire.send(*target, &PUNCH),
+                }
             }
         }
         for seat in &mut self.guests {
@@ -2293,12 +2298,18 @@ mod tests {
     #[derive(Default)]
     struct Out {
         sent: VecDeque<(SocketAddr, Vec<u8>)>,
+        opened: Vec<SocketAddr>,
         frames: Vec<Vec<u8>>,
     }
 
     impl Wire for Out {
         fn send(&mut self, to: SocketAddr, datagram: &[u8]) {
             self.sent.push_back((to, datagram.to_vec()));
+        }
+
+        fn open(&mut self, to: SocketAddr, datagram: &[u8]) {
+            self.opened.push(to);
+            self.send(to, datagram);
         }
 
         fn deliver(&mut self, frame: &[u8]) {
@@ -3175,6 +3186,22 @@ mod tests {
             .iter()
             .filter(|(_, datagram)| *datagram == PUNCH);
         assert_eq!(sent.count(), 2 * PUNCHES);
+    }
+
+    #[test]
+    fn a_knock_back_only_opens_the_own_router_until_the_newcomer_had_time_to_knock() {
+        let mut net = Net::new(&[false]);
+        let absent = "198.51.100.7:4000".parse().unwrap();
+        net.accept(0, vec![absent]);
+        let (now, node) = (net.now, &mut net.nodes[0]);
+        node.out.sent.clear();
+        for second in 0..PUNCH_LIFE.as_secs() {
+            node.core
+                .tick(now + Duration::from_secs(second), &mut node.out);
+        }
+        let life = PUNCH_LIFE.as_secs() as usize;
+        assert_eq!(node.out.opened, vec![absent; life / 2]);
+        assert_eq!(node.out.sent.len(), life);
     }
 
     #[test]
