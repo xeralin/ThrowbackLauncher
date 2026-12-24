@@ -131,7 +131,7 @@ fn spawn(work: fn()) {
 }
 
 pub fn thread_attach() {
-    trap::arm_current();
+    trap::thread_started();
 }
 
 pub fn update_watermark() {
@@ -205,7 +205,7 @@ fn breakpoints(build: &Build) {
     if let Some(watermark) = &build.watermark {
         trap::set(2, at(watermark.hook));
     }
-    trap::arm_others();
+    trap::arm_threads();
 }
 
 fn lone_wolf_at(lone_wolf: &LoneWolf) -> u32 {

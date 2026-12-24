@@ -1,8 +1,12 @@
 use core::arch::global_asm;
 use core::cell::UnsafeCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
 
-use windows_sys::Win32::Foundation::{CloseHandle, EXCEPTION_SINGLE_STEP, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, EXCEPTION_SINGLE_STEP, HANDLE, INVALID_HANDLE_VALUE,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     AddVectoredExceptionHandler, GetThreadContext, SetThreadContext, CONTEXT,
     CONTEXT_DEBUG_REGISTERS_AMD64, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH,
@@ -12,7 +16,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, OpenThread, ResumeThread,
+    GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, OpenThread, ResumeThread, Sleep,
     SuspendThread, THREAD_GET_CONTEXT, THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
 };
 
@@ -40,6 +44,14 @@ extern "C" {
     static interface_return: u8;
 }
 
+#[repr(align(16))]
+struct Registers(CONTEXT);
+
+struct Thread {
+    id: u32,
+    handle: OwnedHandle,
+}
+
 struct Pending {
     thread: AtomicU32,
     depth: UnsafeCell<usize>,
@@ -56,9 +68,9 @@ static PENDING: [Pending; 256] = [const {
     }
 }; 256];
 static ADDRESSES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-static ARMED: [AtomicU32; 1024] = [const { AtomicU32::new(0) }; 1024];
-static ARMED_LEN: AtomicUsize = AtomicUsize::new(0);
 static ARMING: AtomicBool = AtomicBool::new(false);
+static STARTED: Mutex<Vec<Thread>> = Mutex::new(Vec::new());
+static NOTED: Condvar = Condvar::new();
 
 pub fn install() {
     unsafe { AddVectoredExceptionHandler(1, Some(handler)) };
@@ -150,108 +162,113 @@ extern "C" fn returned() -> u64 {
     back
 }
 
-fn arm(context: &mut CONTEXT) {
+impl Thread {
+    fn open(id: u32) -> Option<Thread> {
+        const ACCESS: u32 = THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT;
+        let handle = unsafe { OpenThread(ACCESS, 0, id) };
+        (!handle.is_null()).then(|| Thread {
+            id,
+            handle: unsafe { OwnedHandle::from_raw_handle(handle) },
+        })
+    }
+
+    fn arm_paused(&self) -> bool {
+        let handle = self.handle.as_raw_handle();
+        unsafe {
+            if self.id == GetCurrentThreadId() || SuspendThread(handle) == u32::MAX {
+                return true;
+            }
+            let set = arm(handle);
+            ResumeThread(handle);
+            set
+        }
+    }
+}
+
+fn arm(thread: HANDLE) -> bool {
+    let Registers(context) = &mut Registers(unsafe { core::mem::zeroed() });
+    context.ContextFlags = CONTEXT_DEBUG_REGISTERS_AMD64;
+    if unsafe { GetThreadContext(thread, context) } == 0 {
+        return true;
+    }
+    let mut set = false;
     for (index, address) in ADDRESSES.iter().enumerate() {
         let address = address.load(Ordering::Relaxed);
         if address == 0 {
             continue;
         }
-        match index {
-            0 => context.Dr0 = address,
-            1 => context.Dr1 = address,
-            2 => context.Dr2 = address,
-            _ => context.Dr3 = address,
-        }
+        let register = match index {
+            0 => &mut context.Dr0,
+            1 => &mut context.Dr1,
+            2 => &mut context.Dr2,
+            _ => &mut context.Dr3,
+        };
+        set |= core::mem::replace(register, address) != address;
         context.Dr7 =
             context.Dr7 & !(0xF << (16 + 4 * index)) & !(3 << (2 * index)) | 1 << (2 * index);
     }
-}
-
-fn armed(thread: u32) -> bool {
-    let len = ARMED_LEN.load(Ordering::Relaxed).min(ARMED.len());
-    ARMED[..len]
-        .iter()
-        .any(|known| known.load(Ordering::Relaxed) == thread)
-}
-
-fn remember(thread: u32) {
-    if armed(thread) {
-        return;
+    if set {
+        context.ContextFlags = CONTEXT_DEBUG_REGISTERS_AMD64;
+        unsafe { SetThreadContext(thread, context) };
     }
-    let index = ARMED_LEN.fetch_add(1, Ordering::Relaxed);
-    match ARMED.get(index) {
-        Some(slot) => slot.store(thread, Ordering::Relaxed),
-        None => ARMED_LEN.store(ARMED.len(), Ordering::Relaxed),
-    }
+    set
 }
 
-pub fn arm_current() {
+pub fn arm_threads() {
+    ARMING.store(true, Ordering::Release);
+    super::spawn(watch);
+}
+
+pub fn thread_started() {
     if !ARMING.load(Ordering::Acquire) {
         return;
     }
-    let mut context: CONTEXT = unsafe { core::mem::zeroed() };
-    context.ContextFlags = CONTEXT_DEBUG_REGISTERS_AMD64;
-    unsafe {
-        if GetThreadContext(GetCurrentThread(), &mut context) == 0 {
-            return;
-        }
-        arm(&mut context);
-        context.ContextFlags = CONTEXT_DEBUG_REGISTERS_AMD64;
-        if SetThreadContext(GetCurrentThread(), &context) != 0 {
-            remember(GetCurrentThreadId());
-        }
+    if let Ok(mut started) = STARTED.lock() {
+        arm(unsafe { GetCurrentThread() });
+        started.extend(Thread::open(unsafe { GetCurrentThreadId() }));
+        NOTED.notify_one();
     }
 }
 
-pub fn arm_others() {
-    ARMING.store(true, Ordering::Release);
-    if ARMED_LEN.load(Ordering::Relaxed) >= ARMED.len() {
-        return;
+fn watch() {
+    let kept = !arm(unsafe { GetCurrentThread() });
+    let running = running();
+    let mut started = STARTED.lock().unwrap();
+    for thread in running {
+        if started.iter().all(|other| other.id != thread.id) {
+            thread.arm_paused();
+        }
     }
-    let (process, current) = unsafe { (GetCurrentProcessId(), GetCurrentThreadId()) };
+    let mut starting = Vec::new();
+    loop {
+        starting.append(&mut started);
+        drop(started);
+        starting.retain(|thread: &Thread| !kept && !thread.arm_paused());
+        unsafe { Sleep(1) };
+        started = NOTED
+            .wait_while(STARTED.lock().unwrap(), |started| {
+                starting.is_empty() && started.is_empty()
+            })
+            .unwrap();
+    }
+}
+
+fn running() -> Vec<Thread> {
+    let mut threads = Vec::new();
+    let process = unsafe { GetCurrentProcessId() };
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
     if snapshot == INVALID_HANDLE_VALUE {
-        return;
+        return threads;
     }
     let mut entry: THREADENTRY32 = unsafe { core::mem::zeroed() };
     entry.dwSize = size_of::<THREADENTRY32>() as u32;
     let mut more = unsafe { Thread32First(snapshot, &mut entry) };
     while more != 0 {
-        let thread = entry.th32ThreadID;
-        if entry.th32OwnerProcessID == process && thread != current && !armed(thread) {
-            arm_thread(thread);
+        if entry.th32OwnerProcessID == process {
+            threads.extend(Thread::open(entry.th32ThreadID));
         }
         more = unsafe { Thread32Next(snapshot, &mut entry) };
     }
     unsafe { CloseHandle(snapshot) };
-}
-
-fn arm_thread(thread: u32) {
-    let handle = unsafe {
-        OpenThread(
-            THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SET_CONTEXT,
-            0,
-            thread,
-        )
-    };
-    if handle.is_null() {
-        return;
-    }
-    let mut set = false;
-    unsafe {
-        if SuspendThread(handle) != u32::MAX {
-            let mut context: CONTEXT = core::mem::zeroed();
-            context.ContextFlags = CONTEXT_DEBUG_REGISTERS_AMD64;
-            if GetThreadContext(handle, &mut context) != 0 {
-                arm(&mut context);
-                context.ContextFlags = CONTEXT_DEBUG_REGISTERS_AMD64;
-                set = SetThreadContext(handle, &context) != 0;
-            }
-            ResumeThread(handle);
-        }
-        CloseHandle(handle);
-    }
-    if set {
-        remember(thread);
-    }
+    threads
 }

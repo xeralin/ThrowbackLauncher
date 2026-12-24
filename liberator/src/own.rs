@@ -13,7 +13,7 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 
-pub const USER_SPACE: Range<u64> = 0x10000..0x7FF0_0000_0000;
+pub const HEAPS: Range<u64> = 0x10000..0x7FF0_0000_0000;
 pub const TOP: usize = 0x4000;
 pub const SAVED: usize = 4;
 const STAMP: u64 = 0xC3A5_7E19_D4B2_86F1;
@@ -225,8 +225,8 @@ pub fn thread() {
     THREAD[1].set(allocation(block));
     let stamp = stamp();
     let mut top = [0u64; TOP / 8];
-    let mut address = USER_SPACE.start;
-    while let Some(found) = region(address).filter(|_| address < USER_SPACE.end) {
+    let mut address = HEAPS.start;
+    while let Some(found) = region(address).filter(|_| address < HEAPS.end) {
         let base = found.BaseAddress as u64;
         address = base + found.RegionSize as u64;
         let heap = found.State == MEM_COMMIT

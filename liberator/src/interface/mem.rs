@@ -19,12 +19,12 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcessId, GetCurrentThreadId, OpenProcess, PROCESS_VM_OPERATION, PROCESS_VM_WRITE,
 };
 
-use crate::own;
-pub use crate::own::USER_SPACE;
+use crate::own::{self, HEAPS};
 
 const CHUNK: usize = 1 << 18;
 const WINDOW: usize = 1 << 12;
 const OBJECT: u64 = 0x100;
+const USER_SPACE: Range<u64> = 0x10000..0x7FFF_FFFF_0000;
 
 global_asm!(
     ".globl interface_guarded",
@@ -399,11 +399,11 @@ fn regions(range: Range<u64>) -> impl Iterator<Item = Range<u64>> {
 }
 
 pub fn each(offset: u64, first: u64, second: u64, mut found: impl FnMut(u64)) {
-    each_region(USER_SPACE, offset, first, second, |hit, _| found(hit));
+    each_region(HEAPS, offset, first, second, |hit, _| found(hit));
 }
 
 pub fn objects(first: u64, second: u64, mut found: impl FnMut(u64, u64)) {
-    each_region(USER_SPACE, 0, first, second, |object, region| {
+    each_region(HEAPS, 0, first, second, |object, region| {
         if object + OBJECT > region.end {
             return;
         }
@@ -439,7 +439,7 @@ pub fn scan(window: usize, mut found: impl FnMut(u64, &[u8], usize)) {
     };
     chunk.resize(CHUNK + WINDOW, 0);
     let window = window.min(WINDOW);
-    for region in regions(USER_SPACE) {
+    for region in regions(HEAPS) {
         let mut at = region.start;
         while at < region.end {
             let len = ((region.end - at) as usize).min(CHUNK + window);

@@ -11,6 +11,7 @@ pub const DRAWN_X: i32 = 0xB0;
 pub const DRAWN_Y: i32 = 0xB4;
 pub const WIDTH: i32 = 0xD0;
 pub const HEIGHT: i32 = 0xD4;
+const WALK_KIDS: u64 = 0x48;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Element(pub u64);
@@ -96,14 +97,22 @@ impl Element {
         mem::read(self.field(0x150 - pages().upper))
     }
 
+    fn has_kids(self) -> Option<bool> {
+        let walk = |class: u64| mem::read::<u64>(class + WALK_KIDS);
+        Some(walk(self.class()?)? == walk(at(pages().container))?)
+    }
+
     pub fn kids(self) -> Option<Kids> {
-        let shift = pages().kids;
-        let count = mem::read::<u32>(self.field(0x184 - shift))?.min(64);
-        let array = mem::read::<u64>(self.field(0x188 - shift))?;
         let mut kids = Kids {
             list: [Element(0); 64],
             len: 0,
         };
+        if !self.has_kids()? {
+            return Some(kids);
+        }
+        let shift = pages().kids;
+        let count = mem::read::<u32>(self.field(0x184 - shift))?.min(64);
+        let array = mem::read::<u64>(self.field(0x188 - shift))?;
         if !mem::plausible(array) {
             return Some(kids);
         }
