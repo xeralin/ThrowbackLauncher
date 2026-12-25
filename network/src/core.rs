@@ -43,7 +43,7 @@ pub const JOIN_PATIENCE: Duration = Duration::from_secs(120);
 const JOIN_REPLY: Duration = Duration::from_secs(5);
 const CANDIDATE_LIMIT: usize = 8;
 const WITNESSES: usize = 2;
-const PUNCHES: usize = 2;
+const PUNCHES: usize = NETWORK_LIMIT;
 const PUNCH_TARGETS: usize = 3;
 const DECLINED_LIMIT: usize = 64;
 const RELAY_BUDGET: u32 = 2000;
@@ -3162,9 +3162,26 @@ mod tests {
     }
 
     #[test]
-    fn knocking_back_goes_to_two_address_sets_at_most_and_once_a_second() {
+    fn everyone_who_waits_behind_a_router_gets_in_when_the_host_accepts_them_at_once() {
+        let mut net = Net::new(&[false; 7]);
+        net.nodes[0].approving = false;
+        for guest in 1..7 {
+            net.join(guest, 0);
+            net.tick(2);
+        }
+        assert_eq!(net.nodes[0].core.applicants(&net.id(0)).len(), 6);
+        for guest in 1..7 {
+            net.decide(0, guest, true);
+        }
+        assert_eq!(net.nodes[0].core.punches.len(), 6);
+        net.tick(10);
+        assert_eq!(net.names(0, 0).len(), 7);
+    }
+
+    #[test]
+    fn knocking_back_goes_to_as_many_newcomers_as_there_are_places_and_once_a_second() {
         let mut net = Net::new(&[false]);
-        let sets: Vec<Vec<SocketAddr>> = (1..=3)
+        let sets: Vec<Vec<SocketAddr>> = (0..=PUNCHES)
             .map(|index| vec![format!("198.51.100.{index}:4000").parse().unwrap()])
             .collect();
         let now = net.now;

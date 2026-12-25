@@ -24,6 +24,8 @@ const RETRY: Duration = Duration::from_secs(30);
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
 const SPACING: Duration = Duration::from_secs(60);
 const CHECK: Duration = Duration::from_secs(5);
+const HASTE: Duration = Duration::from_secs(1);
+const RESEND: Duration = Duration::from_secs(10);
 const BURST: u32 = 3;
 const SKEW: i64 = 24 * 60 * 60 * 1000;
 const SEEN: u8 = 0;
@@ -78,6 +80,7 @@ struct Post {
     mailbox: Record,
     host: Record,
     at: Option<Instant>,
+    more: bool,
     last: Option<(i64, Vec<u8>)>,
     published: Option<Instant>,
     seq: i64,
@@ -100,6 +103,7 @@ struct Visit {
     reached: Option<(LessSafeKey, Record)>,
     checked: Option<Instant>,
     at: Option<Instant>,
+    pause: Duration,
     seq: i64,
     raised: bool,
     heard: i64,
@@ -210,6 +214,7 @@ fn visit(
     name: &str,
 ) -> Option<Visit> {
     let (created, length) = (unix().to_be_bytes(), [name.len() as u8]);
+    let [first, ..] = PublicKey::from(throwaway).to_bytes();
     Some(Visit {
         secret: *secret,
         throwaway: throwaway.clone(),
@@ -219,6 +224,7 @@ fn visit(
         reached: None,
         checked: None,
         at: None,
+        pause: RESEND * (256 + u32::from(first)) / 256,
         seq: 0,
         raised: false,
         heard: 0,
@@ -367,6 +373,7 @@ impl Meeting {
                 mailbox,
                 host,
                 at: None,
+                more: false,
                 last: None,
                 published: None,
                 seq: 0,
@@ -415,9 +422,9 @@ impl Meeting {
             at.is_none_or(|at| now.duration_since(at) >= pause)
         };
         for post in &mut self.posts {
-            if due(post.at, CHECK) {
+            if due(post.at, if post.more { HASTE } else { CHECK }) {
                 let last = post.last.as_ref().map(|(seq, _)| *seq);
-                self.dht.follow(post.mailbox.record, last, now);
+                post.more &= !self.dht.follow(post.mailbox.record, last, now);
                 post.at = Some(now);
             }
             if due(post.published, REPUBLISH) || (post.failed && due(post.published, SPACING)) {
@@ -448,7 +455,7 @@ impl Meeting {
                 Some((_, reply)) => {
                     let moved = visit.at.is_some() && visit.sent != self.addresses;
                     let raise = visit.at.is_none();
-                    if raise || (visit.heard == 0 && due(visit.at, SPACING)) || moved {
+                    if raise || (visit.heard == 0 && due(visit.at, visit.pause)) || moved {
                         visit.raised &= visit.at.is_none();
                         visit.seq = visit.seq.saturating_add(1).max(unix);
                         if let Some(item) = write(visit, &self.noise, &self.addresses, visit.seq) {
@@ -548,6 +555,8 @@ impl Meeting {
                         return None;
                     }
                     let joiner = read(&self.secret, &post.mailbox, &item)?;
+                    let last = post.last.as_ref().map(|(seq, _)| *seq);
+                    post.more |= last < Some(item.seq);
                     post.last = letter;
                     return Some(Found::Joiner(post.token, joiner));
                 }
@@ -632,6 +641,7 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     use super::*;
+    use crate::key::Identity;
     use crate::key::tests::identity;
 
     fn addresses() -> Vec<SocketAddr> {
@@ -641,6 +651,7 @@ mod tests {
         ]
     }
 
+    const TICK: Duration = Duration::from_millis(250);
     const TOKEN: [u8; 32] = [5; 32];
     const PROOF: Signature = Bytes([3; 64]);
 
@@ -959,10 +970,12 @@ mod tests {
         assert_eq!(letter.at, Some(now));
         let (record, first) = (letter.mailbox.record, letter.seq);
         assert!(first > 0);
-        now += SPACING / 4;
+        let pause = letter.pause;
+        assert!((RESEND..RESEND * 2).contains(&pause));
+        now += pause - TICK;
         joiner.steer(&[], addresses(), &[], joining, now);
         let letter = joiner.visit.as_ref().unwrap();
-        assert_eq!((letter.seq, letter.at), (first, Some(now - SPACING / 4)));
+        assert_eq!((letter.seq, letter.at), (first, Some(now + TICK - pause)));
         let far = unix() + 3 * SKEW;
         assert_eq!(joiner.settle(Done::Put(record, 8, Some(far))), None);
         joiner.steer(&[], addresses(), &[], joining, now);
@@ -975,7 +988,7 @@ mod tests {
         assert_eq!(joiner.settle(Done::Put(record, 8, Some(farther))), None);
         joiner.steer(&[], addresses(), &[], joining, now);
         assert_eq!(joiner.visit.as_ref().unwrap().at, Some(raised));
-        now = raised + SPACING;
+        now = raised + pause;
         joiner.steer(&[], addresses(), &[], joining, now);
         let letter = joiner.visit.as_ref().unwrap();
         assert_eq!(letter.at, Some(now));
@@ -1209,6 +1222,94 @@ mod tests {
         assert_eq!(published(&host), Some(now));
         assert_ne!(host.posts[0].host.record, key);
         assert!(!host.dht.wants(&key));
+    }
+
+    #[test]
+    fn newcomers_who_write_at_the_same_moment_are_all_heard_in_time() {
+        let host = identity();
+        let code = invite(&TOKEN, &host.key());
+        let mut now = Instant::now();
+        let meeting = |player: &Identity| {
+            let mut meeting = Meeting::new(player.tunnel_secret(), player.key(), [1; 20], [2; 32]);
+            warm(&mut meeting, now);
+            meeting
+        };
+        let mut meetings = vec![meeting(&host)];
+        meetings.extend((0..24).map(|_| meeting(&identity())));
+        let throwaways: Vec<_> = (0..24).map(|seed| StaticSecret::from([seed; 32])).collect();
+        let mut held: Vec<Item> = Vec::new();
+        let mut running = Vec::new();
+        for _ in 0..JOIN_PATIENCE.as_secs() * 4 {
+            now += TICK;
+            for (index, meeting) in meetings.iter_mut().enumerate() {
+                match index.checked_sub(1) {
+                    Some(joiner) => {
+                        let joining = (&code, &throwaways[joiner], &PROOF, "Joiner");
+                        meeting.steer(&[], addresses(), &[], Some(joining), now);
+                    }
+                    None => meeting.steer(&[], addresses(), &[TOKEN], None, now),
+                }
+                let started = meeting.dht.drain();
+                if started.iter().any(|(_, store)| store.is_some()) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                running.extend(started.into_iter().map(|(key, store)| {
+                    let takes = Duration::from_secs(1 + u64::from(store.is_some()));
+                    (now + takes, index, key, store)
+                }));
+            }
+            for (_, index, key, store) in running.extract_if(.., |(at, ..)| *at <= now) {
+                let done = match store {
+                    Some(item) => {
+                        held.retain(|held| held.key != key);
+                        held.push(item);
+                        Done::Put(key, 8, None)
+                    }
+                    None => Done::Got(key, held.iter().find(|held| held.key == key).cloned()),
+                };
+                if let Some(Found::Joiner(_, letter)) = meetings[index].settle(done) {
+                    meetings[0].reply(letter.guest, Verdict::Seen, now);
+                }
+            }
+        }
+        let heard = |meeting: &Meeting| meeting.visit.as_ref().map(|visit| visit.heard != 0);
+        assert!(
+            meetings[1..]
+                .iter()
+                .all(|joiner| heard(joiner) == Some(true))
+        );
+    }
+
+    #[test]
+    fn after_a_new_letter_the_mailbox_is_read_again_a_second_later() {
+        let own = identity();
+        let mut host = Meeting::new(own.tunnel_secret(), own.key(), [1; 20], [2; 32]);
+        let start = Instant::now();
+        warm(&mut host, start);
+        let code = invite(&TOKEN, &own.key());
+        let mailbox = record(&code, MAILBOX).unwrap().record;
+        let read = |host: &mut Meeting, ended: bool, after: Duration| {
+            if ended {
+                host.dht.drain();
+            }
+            host.steer(&[], addresses(), &[TOKEN], None, start + after);
+            ended && host.dht.wants(&mailbox)
+        };
+        assert!(read(&mut host, true, Duration::ZERO));
+        let throwaway = StaticSecret::from([4; 32]);
+        let mut visit = visit(&identity().key(), &code, &throwaway, &PROOF, "Joiner").unwrap();
+        visit.reached = reach(&visit, &announce(&code, &own.key(), &TOKEN, 1));
+        let letter = write(&visit, &[1; 32], &addresses(), unix());
+        let found = host.settle(Done::Got(mailbox, letter.clone()));
+        assert!(found.is_some());
+        assert!(!read(&mut host, true, HASTE - TICK));
+        host.dht.follow(mailbox, None, start);
+        assert!(!read(&mut host, false, HASTE));
+        assert!(!read(&mut host, true, 2 * HASTE - TICK));
+        assert!(read(&mut host, true, 2 * HASTE));
+        assert_eq!(host.settle(Done::Got(mailbox, letter)), None);
+        assert!(!read(&mut host, true, 2 * HASTE + CHECK - TICK));
+        assert!(read(&mut host, true, 2 * HASTE + CHECK));
     }
 
     #[test]

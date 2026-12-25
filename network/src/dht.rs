@@ -419,6 +419,12 @@ impl Dht {
     }
 
     #[cfg(test)]
+    pub(crate) fn drain(&mut self) -> Vec<([u8; 32], Option<Item>)> {
+        let queries = self.queries.drain(..);
+        queries.map(|query| (query.key, query.store)).collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn wants(&self, key: &[u8; 32]) -> bool {
         self.queries.iter().any(|query| query.key == *key)
     }
