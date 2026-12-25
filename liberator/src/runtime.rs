@@ -7793,6 +7793,7 @@ impl Runner {
             if let Some(site) = warmup_gate(self.build) {
                 self.eng.arm_warmup_gate(site);
             }
+            crate::interface::apply_patches();
             self.patched = true;
         }
         for (build, offset, value) in INIT_BYTES {

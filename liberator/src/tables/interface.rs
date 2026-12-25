@@ -60,6 +60,7 @@ const Y1S0: u32 = 0x9751000;
 pub static BUILDS: &[Build] = &[
     Build {
         image_size: Y10S1,
+        patches: &[],
         pages: Some(Pages {
             step: 0x5019860,
             prologue: &[0x41, 0x56, 0x41, 0x55, 0x53, 0x41, 0x57],
@@ -107,6 +108,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y9S4_DX11,
+        patches: &[],
         pages: Some(Pages {
             step: 0x4047A90,
             prologue: &[0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56],
@@ -154,6 +156,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y9S4_DX12,
+        patches: &[],
         pages: Some(Pages {
             step: 0x531B50,
             prologue: &[0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56],
@@ -201,6 +204,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y9S3_DX11,
+        patches: &[],
         pages: Some(Pages {
             step: 0x40F4350,
             prologue: &[0x55, 0x41, 0x54, 0x56, 0x57, 0x41, 0x56],
@@ -248,6 +252,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y9S3_DX12,
+        patches: &[],
         pages: Some(Pages {
             step: 0x4C9FA10,
             prologue: &[0x55, 0x41, 0x54, 0x56, 0x57, 0x41, 0x56],
@@ -295,6 +300,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y9S2,
+        patches: &[],
         pages: Some(Pages {
             step: 0x3D0D290,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -342,6 +348,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y9S2_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0xE3540,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -389,6 +396,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y9S1,
+        patches: &[],
         pages: Some(Pages {
             step: 0x9AC970,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -436,6 +444,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y9S1_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x5843730,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -483,6 +492,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y8S4,
+        patches: &[],
         pages: Some(Pages {
             step: 0x5C48E60,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -530,6 +540,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y8S4_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x49FC1B0,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -577,6 +588,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y8S3,
+        patches: &[],
         pages: Some(Pages {
             step: 0x3419130,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -630,6 +642,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y8S3_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x3AC5DE0,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -683,6 +696,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y8S2,
+        patches: &[],
         pages: Some(Pages {
             step: 0x1A3030,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -736,6 +750,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y8S2_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x1C058A0,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -789,6 +804,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y8S1,
+        patches: &[],
         pages: Some(Pages {
             step: 0x4187520,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -842,6 +858,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y8S1_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x1460B30,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -895,6 +912,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y7S4,
+        patches: &[],
         pages: Some(Pages {
             step: 0x2CB3BD0,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -948,6 +966,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y7S4_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0xFDE1D0,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -1001,6 +1020,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y7S3,
+        patches: &[],
         pages: Some(Pages {
             step: 0x2DD6FB0,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -1054,6 +1074,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y7S3_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x52E4E20,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -1107,6 +1128,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y7S2,
+        patches: &[],
         pages: Some(Pages {
             step: 0x3155180,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -1167,6 +1189,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y7S2_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x3FDE80,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -1227,6 +1250,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y7S1,
+        patches: &[],
         pages: Some(Pages {
             step: 0x4B8A270,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -1287,6 +1311,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y7S1_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x287AEB0,
             prologue: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55],
@@ -1347,6 +1372,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y6S4,
+        patches: &[],
         pages: Some(Pages {
             step: 0x4674D70,
             prologue: &[],
@@ -1407,6 +1433,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y6S4_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x43121A0,
             prologue: &[],
@@ -1467,6 +1494,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y6S3,
+        patches: &[],
         pages: Some(Pages {
             step: 0x1E11F70,
             prologue: &[],
@@ -1527,6 +1555,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y6S3_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x2C5A30,
             prologue: &[],
@@ -1587,6 +1616,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y6S2,
+        patches: &[],
         pages: Some(Pages {
             step: 0x2DEA450,
             prologue: &[],
@@ -1647,6 +1677,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y6S2_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x23857B0,
             prologue: &[],
@@ -1707,6 +1738,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y6S1,
+        patches: &[],
         pages: Some(Pages {
             step: 0x5C0530,
             prologue: &[],
@@ -1767,6 +1799,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y6S1_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x1C4AD30,
             prologue: &[],
@@ -1827,6 +1860,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y5S4,
+        patches: &[
+            Patch { at: 0x33256CA, expect: &[0x0F, 0x84, 0xBE, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0xBE, 0x00, 0x00, 0x00] },
+        ],
         pages: Some(Pages {
             step: 0x3901460,
             prologue: &[],
@@ -1887,6 +1923,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y5S4_VULKAN,
+        patches: &[
+            Patch { at: 0x334259A, expect: &[0x0F, 0x84, 0xBE, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0xBE, 0x00, 0x00, 0x00] },
+        ],
         pages: Some(Pages {
             step: 0x391C9E0,
             prologue: &[],
@@ -1947,6 +1986,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y5S3,
+        patches: &[
+            Patch { at: 0x34E9E1E, expect: &[0x0F, 0x84, 0x47, 0x01, 0x00, 0x00], bytes: &[0x90, 0xE9, 0x47, 0x01, 0x00, 0x00] },
+        ],
         pages: Some(Pages {
             step: 0x3DA4EB0,
             prologue: &[],
@@ -2007,6 +2049,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y5S3_VULKAN,
+        patches: &[
+            Patch { at: 0x2F9A0EE, expect: &[0x0F, 0x84, 0x47, 0x01, 0x00, 0x00], bytes: &[0x90, 0xE9, 0x47, 0x01, 0x00, 0x00] },
+        ],
         pages: Some(Pages {
             step: 0x3855E30,
             prologue: &[],
@@ -2067,6 +2112,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y5S2,
+        patches: &[
+            Patch { at: 0x2F9EEA1, expect: &[0x0F, 0x84, 0xBC, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0xBC, 0x00, 0x00, 0x00] },
+        ],
         pages: Some(Pages {
             step: 0x2A37790,
             prologue: &[],
@@ -2133,6 +2181,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y5S2_VULKAN,
+        patches: &[
+            Patch { at: 0x2B987BA, expect: &[0x0F, 0x84, 0xBD, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0xBD, 0x00, 0x00, 0x00] },
+        ],
         pages: Some(Pages {
             step: 0x1A07600,
             prologue: &[],
@@ -2199,6 +2250,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y5S1,
+        patches: &[],
         pages: Some(Pages {
             step: 0x74C430,
             prologue: &[],
@@ -2265,6 +2317,7 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y5S1_VULKAN,
+        patches: &[],
         pages: Some(Pages {
             step: 0x74D020,
             prologue: &[],
@@ -2331,6 +2384,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y4S4,
+        patches: &[
+            Patch { at: 0x1040873, expect: &[0x0F, 0x84, 0xA5, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0xA5, 0x00, 0x00, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x3401D98,
@@ -2385,6 +2441,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y4S3,
+        patches: &[
+            Patch { at: 0x1BC2322, expect: &[0x0F, 0x84, 0xA5, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0xA5, 0x00, 0x00, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x331A228,
@@ -2439,6 +2498,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y4S2,
+        patches: &[
+            Patch { at: 0x193D8FF, expect: &[0x0F, 0x84, 0x9E, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0x9E, 0x00, 0x00, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x31BEFB8,
@@ -2493,6 +2555,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y4S1,
+        patches: &[
+            Patch { at: 0x19FDF3B, expect: &[0x0F, 0x84, 0x90, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0x90, 0x00, 0x00, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x30BDFB8,
@@ -2547,6 +2612,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y3S4,
+        patches: &[
+            Patch { at: 0x1AC019C, expect: &[0x0F, 0x84, 0x8F, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0x8F, 0x00, 0x00, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x31BE838,
@@ -2601,6 +2669,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y3S3,
+        patches: &[
+            Patch { at: 0x1652A86, expect: &[0x0F, 0x84, 0x94, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0x94, 0x00, 0x00, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x3344D10,
@@ -2633,6 +2704,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y3S2,
+        patches: &[
+            Patch { at: 0x15FCE1B, expect: &[0x0F, 0x84, 0x94, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0x94, 0x00, 0x00, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x3230970,
@@ -2665,6 +2739,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y3S1,
+        patches: &[
+            Patch { at: 0x12022AD, expect: &[0xE8, 0x5E, 0x30, 0xF7, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x318A8F0,
@@ -2697,6 +2774,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y2S1,
+        patches: &[
+            Patch { at: 0x14A44E1, expect: &[0xE8, 0xAA, 0xFF, 0xF4, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x2A1C9A0,
@@ -2729,6 +2809,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y2S4,
+        patches: &[
+            Patch { at: 0x13D8B9E, expect: &[0xE8, 0x7D, 0xCC, 0xF7, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x30991C0,
@@ -2761,6 +2844,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y2S3,
+        patches: &[
+            Patch { at: 0x171610E, expect: &[0xE8, 0xED, 0x17, 0xFA, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x2FC4570,
@@ -2793,6 +2879,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y2S2,
+        patches: &[
+            Patch { at: 0x14ED697, expect: &[0xE8, 0x64, 0x7C, 0xF4, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x2A882D0,
@@ -2825,6 +2914,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y1S4,
+        patches: &[
+            Patch { at: 0x12ECCBA, expect: &[0xE8, 0x61, 0xD6, 0xF5, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x28DE928,
@@ -2857,6 +2949,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y1S3,
+        patches: &[
+            Patch { at: 0x11E3616, expect: &[0xE8, 0x15, 0x08, 0xF6, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x27095D8,
@@ -2889,6 +2984,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y1S2,
+        patches: &[
+            Patch { at: 0x11E580C, expect: &[0xE8, 0x7F, 0x3E, 0xF7, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x26F66C8,
@@ -2921,6 +3019,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y1S1,
+        patches: &[
+            Patch { at: 0x1145CEA, expect: &[0xE8, 0xF1, 0x17, 0xF8, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x260A8D8,
@@ -2953,6 +3054,9 @@ pub static BUILDS: &[Build] = &[
     },
     Build {
         image_size: Y1S0,
+        patches: &[
+            Patch { at: 0x1119B4D, expect: &[0xE8, 0xBE, 0x7E, 0xF8, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+        ],
         pages: None,
         flash: Some(Flash {
             node: 0x25CCE08,

@@ -1,5 +1,6 @@
 pub struct Build {
     pub image_size: u32,
+    pub patches: &'static [Patch],
     pub pages: Option<Pages>,
     pub flash: Option<Flash>,
     pub tree: Option<Tree>,

@@ -5,8 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
 use windows_sys::Win32::System::Threading::Sleep;
 
-use super::builds::{Events, Gate, Online, Patch, Session};
-use super::{at, context, mem, menu_since, sections};
+use super::builds::{Events, Gate, Online, Session};
+use super::{at, context, mem, menu_since, patched, sections};
 
 const GROUP: &str = "r6-discovery-events";
 const END: &str = "2035-01-01T00:00:00.000Z";
@@ -159,15 +159,6 @@ fn pass(events: &Events, background: Option<&str>, node: u64) -> Pass {
         return Pass::Off;
     }
     apply(events, background, node).unwrap_or(Pass::Wait)
-}
-
-fn patched(patch: &Patch) -> bool {
-    let address = at(patch.at);
-    let mut held = [0u8; 8];
-    let held = &mut held[..patch.bytes.len().max(patch.expect.len())];
-    mem::copy(address, held)
-        && (held.starts_with(patch.bytes)
-            || held.starts_with(patch.expect) && mem::patch(address, patch.bytes))
 }
 
 fn apply(events: &Events, background: Option<&str>, node: u64) -> Option<Pass> {

@@ -28,7 +28,7 @@ use windows_sys::Win32::System::Threading::{
     CreateThread, GetCurrentThread, SetThreadPriority, Sleep, THREAD_PRIORITY_BELOW_NORMAL,
 };
 
-use builds::{Build, LoneWolf, Pages, Start, TreeHook, BUILDS};
+use builds::{Build, LoneWolf, Pages, Patch, Start, TreeHook, BUILDS};
 use color::Accent;
 
 pub struct Config {
@@ -134,6 +134,15 @@ pub fn thread_attach() {
     trap::thread_started();
 }
 
+pub fn apply_patches() {
+    let Some(context) = CONTEXT.get() else {
+        return;
+    };
+    for patch in context.build.patches {
+        patched(patch);
+    }
+}
+
 pub fn update_watermark() {
     watermark::request();
 }
@@ -221,6 +230,15 @@ fn start_at(start: &Start) -> u32 {
         | Start::Card { at, .. }
         | Start::Local { at, .. } => at,
     }
+}
+
+pub(crate) fn patched(patch: &Patch) -> bool {
+    let address = at(patch.at);
+    let mut held = [0u8; 8];
+    let held = &mut held[..patch.bytes.len().max(patch.expect.len())];
+    mem::copy(address, held)
+        && (held.starts_with(patch.bytes)
+            || held.starts_with(patch.expect) && mem::patch(address, patch.bytes))
 }
 
 fn housekeep() {

@@ -184,6 +184,7 @@ pub static SR_Y5S1_14303219: &[ShadowRegion] = &[
     ShadowRegion { offset: 1068652, patch: &[4] },
     ShadowRegion { offset: 7570055, patch: &[15, 149, 193] },
     ShadowRegion { offset: 28757898, patch: &[117, 12] },
+    ShadowRegion { offset: 25222582, patch: &[144, 233, 167, 0, 0, 0] },
 ];
 pub static SR_Y6S1_15680437: &[ShadowRegion] = &[
     ShadowRegion { offset: 69247251, patch: &[233, 237, 0, 0, 0, 144] },
@@ -211,6 +212,7 @@ pub static SR_Y6S1_15680437: &[ShadowRegion] = &[
     ShadowRegion { offset: 37281725, patch: &[139, 105, 108, 49, 192, 137, 238, 131, 238, 1, 15, 66, 240] },
     ShadowRegion { offset: 70810946, patch: &[139, 105, 100, 49, 192, 137, 238, 41, 214, 15, 66, 240] },
     ShadowRegion { offset: 70820762, patch: &[139, 169, 196, 0, 0, 0, 49, 192, 137, 239, 41, 215, 15, 66, 248] },
+    ShadowRegion { offset: 40707237, patch: &[144, 233, 86, 1, 0, 0] },
 ];
 pub static SR_Y7S3_47165842: &[ShadowRegion] = &[
     ShadowRegion { offset: 71379443, patch: &[233, 227, 1, 0, 0, 144] },
