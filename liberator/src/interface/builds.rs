@@ -53,6 +53,7 @@ pub struct Tree {
     pub custom_game: u32,
     pub local_portal: Option<u32>,
     pub kids: u32,
+    pub ids: Option<u32>,
     pub portal: Option<u32>,
     pub drop: &'static [u32],
     pub hook: TreeHook,

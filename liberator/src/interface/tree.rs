@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::builds::{Tree, TreeHook};
+use super::mem::Plain;
 use super::{at, context, hunt, in_image, mem, menu_since, menu_up, quiet, ticks};
 
 const COUNT: u32 = 0x3FFF_FFFF;
@@ -73,16 +74,35 @@ fn pairs() -> MutexGuard<'static, Pairs> {
     PAIRS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn list(node: u64) -> Option<(u64, u32)> {
-    let kids = node + u64::from(tree().kids);
-    Some((mem::read(kids)?, mem::read::<u32>(kids + 8)? & COUNT))
+fn vector(at: u64) -> Option<(u64, u32)> {
+    Some((mem::read(at)?, mem::read::<u32>(at + 8)? & COUNT))
 }
 
-fn resize(node: u64, len: u32) {
-    let count = node + u64::from(tree().kids) + 8;
-    if let Some(old) = mem::read::<u32>(count) {
-        mem::write(count, old & !COUNT | len);
+fn shorten(at: u64, len: u32) {
+    if let Some(old) = mem::read::<u32>(at + 8) {
+        mem::write(at + 8, old & !COUNT | len);
     }
+}
+
+fn remove<T: Plain>(at: u64, index: u32) {
+    let Some((slots, len)) = vector(at) else {
+        return;
+    };
+    if index >= len || len > 32 {
+        return;
+    }
+    let size = size_of::<T>() as u64;
+    for next in u64::from(index) + 1..u64::from(len) {
+        let slot = slots + size * next;
+        if let Some(moved) = mem::read::<T>(slot) {
+            mem::write(slot - size, moved);
+        }
+    }
+    shorten(at, len - 1);
+}
+
+fn list(node: u64) -> Option<(u64, u32)> {
+    vector(node + u64::from(tree().kids))
 }
 
 fn is_custom_game(entry: u64) -> bool {
@@ -350,7 +370,7 @@ fn drop_walk(node: u64, depth: u32, pairs: &mut Pairs) {
             if let Some(second) = mem::read::<u64>(slots + 8) {
                 mute_tree(second, 0, 0);
             }
-            resize(node, 1);
+            shorten(node + u64::from(tree().kids), 1);
         }
         if tree().local_portal.is_none() && (len == 2 || len == 1 && known) {
             custom_game_local(node, first, pairs);
@@ -368,14 +388,11 @@ fn drop_walk(node: u64, depth: u32, pairs: &mut Pairs) {
         };
         if dropped(entry) {
             mute_tree(entry, 0, 0);
-            for next in index + 1..len {
-                let at = slots + 8 * u64::from(next);
-                if let Some(moved) = mem::read::<u64>(at) {
-                    mem::write(at - 8, moved);
-                }
+            remove::<u64>(node + u64::from(tree().kids), index);
+            if let Some(ids) = tree().ids {
+                remove::<u32>(node + u64::from(ids), index);
             }
             len -= 1;
-            resize(node, len);
             continue;
         }
         let class = mem::read::<u64>(entry);
