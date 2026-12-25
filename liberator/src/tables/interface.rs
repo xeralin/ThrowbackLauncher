@@ -2618,6 +2618,7 @@ pub static BUILDS: &[Build] = &[
         image_size: Y3S4,
         patches: &[
             Patch { at: 0x1AC019C, expect: &[0x0F, 0x84, 0x8F, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0x8F, 0x00, 0x00, 0x00] },
+            Patch { at: 0x1B1B46F, expect: &[0x41, 0x8D, 0x40, 0x01], bytes: &[0x41, 0x8D, 0x40, 0x00] },
         ],
         pages: None,
         flash: Some(Flash {
@@ -2676,6 +2677,7 @@ pub static BUILDS: &[Build] = &[
         image_size: Y3S3,
         patches: &[
             Patch { at: 0x1652A86, expect: &[0x0F, 0x84, 0x94, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0x94, 0x00, 0x00, 0x00] },
+            Patch { at: 0x1650D09, expect: &[0x8D, 0x42, 0x01], bytes: &[0x8D, 0x42, 0x00] },
         ],
         pages: None,
         flash: Some(Flash {
@@ -2712,6 +2714,7 @@ pub static BUILDS: &[Build] = &[
         image_size: Y3S2,
         patches: &[
             Patch { at: 0x15FCE1B, expect: &[0x0F, 0x84, 0x94, 0x00, 0x00, 0x00], bytes: &[0x90, 0xE9, 0x94, 0x00, 0x00, 0x00] },
+            Patch { at: 0x17330CD, expect: &[0x8D, 0x42, 0x01], bytes: &[0x8D, 0x42, 0x00] },
         ],
         pages: None,
         flash: Some(Flash {
@@ -2748,6 +2751,7 @@ pub static BUILDS: &[Build] = &[
         image_size: Y3S1,
         patches: &[
             Patch { at: 0x12022AD, expect: &[0xE8, 0x5E, 0x30, 0xF7, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+            Patch { at: 0x177C8E7, expect: &[0xFF, 0xC2], bytes: &[0x66, 0x90] },
         ],
         pages: None,
         flash: Some(Flash {
@@ -2820,6 +2824,7 @@ pub static BUILDS: &[Build] = &[
         image_size: Y2S4,
         patches: &[
             Patch { at: 0x13D8B9E, expect: &[0xE8, 0x7D, 0xCC, 0xF7, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+            Patch { at: 0x181F947, expect: &[0xFF, 0xC2], bytes: &[0x66, 0x90] },
         ],
         pages: None,
         flash: Some(Flash {
@@ -2856,6 +2861,7 @@ pub static BUILDS: &[Build] = &[
         image_size: Y2S3,
         patches: &[
             Patch { at: 0x171610E, expect: &[0xE8, 0xED, 0x17, 0xFA, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+            Patch { at: 0x17132D7, expect: &[0xFF, 0xC2], bytes: &[0x66, 0x90] },
         ],
         pages: None,
         flash: Some(Flash {
@@ -2892,6 +2898,7 @@ pub static BUILDS: &[Build] = &[
         image_size: Y2S2,
         patches: &[
             Patch { at: 0x14ED697, expect: &[0xE8, 0x64, 0x7C, 0xF4, 0xFF], bytes: &[0x33, 0xC0, 0x0F, 0x1F, 0x00] },
+            Patch { at: 0x14E5FA3, expect: &[0xFF, 0xC2], bytes: &[0x66, 0x90] },
         ],
         pages: None,
         flash: Some(Flash {
