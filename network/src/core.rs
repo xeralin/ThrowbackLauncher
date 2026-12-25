@@ -616,7 +616,7 @@ impl Core {
             request.accepted == accepted
                 && !request.member
                 && roster.player(&request.applicant.identity).is_none()
-                && (accepted || !roster.locked() && hosting.own.is_some())
+                && (accepted || roster.locked() && hosting.own.is_some())
         };
         let shown = hosting.requests.iter().filter(shown);
         shown.map(|request| request.applicant.clone()).collect()
@@ -829,8 +829,9 @@ impl Core {
     }
 
     fn admits(&self, player: &Key) -> bool {
-        let mut locked = self.rosters.iter().filter(|roster| roster.locked());
-        locked.all(|roster| roster.player(player).is_some())
+        let closed = |roster: &&Roster| roster.locked() && roster.players().len() > 1;
+        let mut closed = self.rosters.iter().filter(closed);
+        closed.all(|roster| roster.player(player).is_some())
     }
 
     fn playable(&self, peer: &Peer) -> bool {
@@ -1050,7 +1051,7 @@ impl Core {
         }
         let player = own.player(&identity).is_some();
         let member = door.is_some_and(|door| letter.member == member(&door, &guest, &identity));
-        if hosting.own.is_none() && !player && !member {
+        if own.locked() && hosting.own.is_none() && !player && !member {
             return;
         }
         let mut requests = hosting.requests.iter_mut();
@@ -1068,9 +1069,6 @@ impl Core {
                     self.events.push(reply(Verdict::Accepted));
                     return self.accept(*network, addresses, now);
                 }
-            }
-            None if !player && !member && own.locked() => {
-                return self.events.extend(refused(Refusal::Locked));
             }
             None if !player && !member && own.players().len() >= NETWORK_LIMIT => {
                 return self.events.extend(refused(Refusal::Full));
@@ -1113,9 +1111,13 @@ impl Core {
         let (hosting, roster) = (&self.hosting[entry], &self.rosters[held]);
         let rank = self.rank(roster, now) as u32;
         let listed = |request: &Request| roster.player(&request.applicant.identity).is_some();
+        let coming = |request: &&Request| request.accepted && !listed(request);
+        let coming = hosting.requests.iter().filter(coming).count();
+        let free = roster.players().len() + coming < NETWORK_LIMIT;
+        let open = free && !roster.locked();
         let ready = |request: &Request| {
             !request.accepted
-                && (listed(request) || request.member)
+                && (listed(request) || request.member || open)
                 && now.duration_since(request.since) >= TURN * rank
                 && (rank == 0 || !listed(request) || !self.reaches(&request.applicant.identity))
         };
@@ -1200,15 +1202,6 @@ impl Core {
         };
         if self.rosters[held].lock(locked, self.serial, identity) {
             self.spread(network, now, wire);
-        }
-        if !self.rosters[held].locked() {
-            return;
-        }
-        let requests = &mut self.hosting[entry].requests;
-        for request in requests.extract_if(.., |request| !request.accepted) {
-            let locked = Verdict::Refused(Refusal::Locked);
-            self.events
-                .push(Event::Reply(request.guest, request.door, locked));
         }
     }
 
@@ -3149,6 +3142,14 @@ mod tests {
             (0..self.nodes.len()).filter(serves).collect()
         }
 
+        fn lock(&mut self, host: usize, locked: bool) {
+            self.lock_in(host, &self.id(host), locked);
+        }
+
+        fn lock_in(&mut self, host: usize, network: &Key, locked: bool) {
+            self.act(host, |core, now, out| core.lock(network, locked, now, out));
+        }
+
         fn doors(&self, network: &Key) -> Vec<Option<Vec<u8>>> {
             let nodes = self.nodes.iter();
             nodes.map(|node| node.core.door_bytes(network)).collect()
@@ -3645,8 +3646,11 @@ mod tests {
         const HOSTS: usize = 2;
         const DELETES: usize = 8;
         let admits = |net: &Net, node: usize, other: usize| {
-            let mut locked = net.nodes[node].core.rosters().iter();
-            locked.all(|roster| !roster.locked() || roster.player(&net.key(other)).is_some())
+            let mut rosters = net.nodes[node].core.rosters().iter();
+            rosters.all(|roster| {
+                let closed = roster.locked() && roster.players().len() > 1;
+                !closed || roster.player(&net.key(other)).is_some()
+            })
         };
         let mut together = 0;
         for seed in 0..HISTORIES {
@@ -3742,7 +3746,7 @@ mod tests {
                     (2, Some(network)) => {
                         net.act(host, |core, now, out| core.remove(&network, &key, now, out));
                     }
-                    (7, Some(network)) => {
+                    (7 | 11, Some(network)) => {
                         let locked = draw(2) == 0;
                         net.act(host, |core, now, out| core.lock(&network, locked, now, out));
                     }
@@ -3905,6 +3909,7 @@ mod tests {
     fn an_accepted_newcomer_and_its_host_behind_routers_knock_toward_each_other() {
         let mut net = Net::new(&[false, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(10);
         assert!(net.nodes[1].core.joining());
@@ -4022,6 +4027,7 @@ mod tests {
     fn a_join_completes_when_the_lost_list_arrives_with_the_next_round() {
         let mut net = Net::new(&[true, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(2);
         net.decide(0, 1, true);
@@ -4084,6 +4090,7 @@ mod tests {
     fn a_newcomer_waits_until_the_host_accepts() {
         let mut net = Net::new(&[true, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(5);
         assert!(net.nodes[1].core.joining());
@@ -4118,6 +4125,7 @@ mod tests {
     fn a_declined_newcomer_hears_it_and_stays_declined_until_a_new_code() {
         let mut net = Net::new(&[true, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(3);
         net.decide(0, 1, false);
@@ -4139,41 +4147,32 @@ mod tests {
     }
 
     #[test]
-    fn a_locked_network_turns_newcomers_away_and_lets_its_players_back_in() {
+    fn a_locked_network_lets_its_players_back_in_and_only_newcomers_have_to_ask() {
         let mut net = Net::new(&[true, true, true]);
+        net.nodes[0].approving = false;
         net.join(1, 0);
         net.tick(5);
-        net.nodes[0].approving = false;
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        net.lock(0, true);
         net.join(2, 0);
         net.tick(3);
-        assert_eq!(net.nodes[0].core.applicants(&net.id(0)).len(), 1);
-        net.act(0, |core, now, out| core.lock(&core.first(), true, now, out));
-        net.tick(2);
-        assert!(net.nodes[0].core.applicants(&net.id(0)).is_empty());
-        assert!(net.events(2).contains(&Event::Refused(Refusal::Locked)));
+        assert_eq!(asking(&net, 0, &net.id(0)), [net.key(2)]);
         let (secret, now) = (net.code(0), net.now);
-        net.nodes[2].core.join(&secret, 8, now);
-        net.tick(3);
-        assert!(!net.nodes[2].core.joining());
-        assert!(net.events(2).contains(&Event::Refused(Refusal::Locked)));
         net.nodes[1].core.join(&secret, 9, now);
         net.tick(5);
-        assert!(!net.nodes[1].core.joining());
-        assert!(!net.events(1).contains(&Event::Refused(Refusal::Locked)));
+        assert!(!net.nodes[1].core.joining() && net.nodes[2].core.joining());
+        assert_eq!(asking(&net, 0, &net.id(0)), [net.key(2)]);
         assert_eq!(net.names(0, 0), [name(0), name(1)]);
-        net.act(0, |core, now, out| {
-            core.lock(&core.first(), false, now, out)
-        });
-        let now = net.now;
-        net.nodes[2].core.join(&secret, 10, now);
-        net.tick(3);
-        assert_eq!(net.nodes[0].core.applicants(&net.id(0)).len(), 1);
+        net.lock(0, false);
+        net.tick(5);
+        assert_eq!(net.names(0, 0), [name(0), name(1), name(2)]);
     }
 
     #[test]
     fn an_accepted_newcomer_shows_as_accepted_until_it_is_listed() {
         let mut net = Net::new(&[true, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(3);
         assert!(net.nodes[0].core.accepted(&net.id(0)).is_empty());
@@ -4199,39 +4198,59 @@ mod tests {
     }
 
     #[test]
-    fn the_lock_opens_once_the_last_other_player_is_gone() {
+    fn a_lock_stays_once_the_last_other_player_is_gone() {
         let mut net = Net::network(3);
         let (network, first) = (net.id(0), net.key(1));
-        net.act(0, |core, now, out| core.lock(&core.first(), true, now, out));
-        net.act(0, |core, now, out| {
-            core.remove(&core.first(), &first, now, out)
-        });
-        assert!(net.nodes[0].core.rosters[0].locked());
+        net.nodes[0].approving = false;
+        net.lock(0, true);
+        net.act(0, |core, now, out| core.remove(&network, &first, now, out));
         assert!(net.roster(2, 0).unwrap().locked());
         net.act(2, |core, now, out| {
             core.leave(&network, now, out);
         });
         net.tick(3);
         assert_eq!(net.names(0, 0), [name(0)]);
-        assert!(!net.nodes[0].core.rosters[0].locked());
-        net.act(0, |core, now, out| core.lock(&core.first(), true, now, out));
-        assert!(!net.nodes[0].core.rosters[0].locked());
+        assert!(net.list(0, &network).unwrap().locked());
+        net.join(1, 0);
+        net.tick(3);
+        assert_eq!(asking(&net, 0, &network), [first]);
     }
 
     #[test]
-    fn a_lock_keeps_the_requests_the_host_already_accepted() {
+    fn a_locked_network_keeps_its_host_apart_only_once_somebody_else_is_in_it() {
+        let mut net = Net::new(&[true; 3]);
+        let (first, second, guest) = (net.id(0), net.create(0), net.key(2));
+        net.join_to(1, 0, &first);
+        net.tick(5);
+        net.lock_in(0, &second, true);
+        net.tick(5);
+        let shown = |net: &Net| (net.shown(0, 1), net.shown(1, 0));
+        assert_eq!(shown(&net), (Link::Direct, Link::Direct));
+        assert_eq!((net.reached(0), net.reached(1)), (vec![1], vec![0]));
+        net.join_to(2, 0, &second);
+        net.tick(8);
+        assert_eq!(net.listed(0, &second), [name(0), name(2)]);
+        assert_eq!(shown(&net), (Link::Apart, Link::Apart));
+        assert_eq!((net.reached(0), net.reached(1)), (vec![2], vec![]));
+        net.act(0, |core, now, out| core.remove(&second, &guest, now, out));
+        net.tick(2);
+        assert!(net.list(0, &second).unwrap().locked());
+        assert_eq!(shown(&net), (Link::Direct, Link::Direct));
+    }
+
+    #[test]
+    fn a_lock_keeps_the_newcomers_who_are_already_accepted() {
         let mut net = Net::new(&[true, true, false]);
+        net.nodes[0].approving = false;
         net.join(1, 0);
         net.tick(5);
-        net.nodes[0].approving = false;
         net.join(2, 0);
-        net.tick(3);
-        net.decide(0, 2, true);
-        net.act(0, |core, now, out| core.lock(&core.first(), true, now, out));
-        assert!(net.nodes[0].core.rosters[0].locked());
+        net.tick(1);
+        assert_eq!(net.nodes[0].core.accepted(&net.id(0)).len(), 1);
+        assert_eq!(net.names(0, 0), [name(0), name(1)]);
+        net.lock(0, true);
         net.tick(5);
         assert_eq!(net.names(0, 0), [name(0), name(1), name(2)]);
-        assert!(!net.events(2).contains(&Event::Refused(Refusal::Locked)));
     }
 
     #[test]
@@ -4414,6 +4433,7 @@ mod tests {
     fn a_resting_own_network_keeps_its_code_and_drops_its_requests_quietly() {
         let mut net = Net::new(&[true, true]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         let (first, code) = (net.id(0), net.code(0));
         net.join(1, 0);
         net.tick(3);
@@ -4707,6 +4727,7 @@ mod tests {
     fn an_accepted_player_who_asks_again_with_a_new_letter_comes_in() {
         let mut net = Net::new(&[false, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(3);
         net.decide(0, 1, true);
@@ -4722,6 +4743,7 @@ mod tests {
     fn a_declined_newcomer_hears_it_without_a_datagram_from_the_host() {
         let mut net = Net::new(&[false, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(3);
         net.decide(0, 1, false);
@@ -4734,6 +4756,7 @@ mod tests {
     fn a_newcomer_who_asks_again_is_listed_once_until_its_letter_is_too_old() {
         let mut net = Net::new(&[true, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(3);
         let (secret, now) = (net.code(0), net.now);
@@ -4751,6 +4774,7 @@ mod tests {
     fn a_request_lasts_the_patience_of_a_join_from_the_first_letter_whatever_its_clock_says() {
         let mut net = Net::new(&[true, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         let mut behind = net.letter(1).unwrap();
         behind.created -= 60 * 60 * 1000;
@@ -4765,6 +4789,7 @@ mod tests {
     #[test]
     fn at_most_ten_requests_wait_and_the_oldest_unanswered_goes_first() {
         let mut net = Net::new(&[true]);
+        net.lock(0, true);
         let first = net.ask(1);
         let accepted = net.ask(2);
         let (network, now) = (net.id(0), net.now);
@@ -4787,6 +4812,7 @@ mod tests {
     #[test]
     fn a_waiting_newcomer_hears_that_the_host_holds_its_request() {
         let mut net = Net::new(&[true]);
+        net.lock(0, true);
         let waiting = net.ask(1);
         let (network, now) = (net.id(0), net.now);
         let heard = |verdict: Verdict| [Event::Reply([1; 32], None, verdict)];
@@ -4799,6 +4825,7 @@ mod tests {
     fn an_older_letter_of_the_same_newcomer_changes_nothing() {
         let mut net = Net::new(&[true, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         let (secret, now) = (net.code(0), net.now);
         net.nodes[1].core.join(&secret, 1, now);
         let older = net.letter(1).unwrap();
@@ -4817,6 +4844,7 @@ mod tests {
     fn a_new_code_turns_waiting_newcomers_away_and_ends_the_old_one() {
         let mut net = Net::new(&[true, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(3);
         let home: SocketAddr = "192.168.1.5:4000".parse().unwrap();
@@ -4848,6 +4876,7 @@ mod tests {
         net.join(1, 0);
         net.tick(5);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(2, 0);
         net.tick(3);
         let (network, code, removed) = (net.id(0), net.code(0), net.key(1));
@@ -4866,6 +4895,7 @@ mod tests {
     fn a_new_code_turns_away_an_accepted_newcomer_before_it_is_in() {
         let mut net = Net::new(&[true, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(1);
         net.decide(0, 1, true);
@@ -4889,6 +4919,7 @@ mod tests {
     fn a_late_admission_that_got_lost_is_sent_again() {
         let mut net = Net::new(&[true, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(JOIN_PATIENCE.as_secs() / 2);
         net.decide(0, 1, true);
@@ -4908,7 +4939,7 @@ mod tests {
     fn a_guest_is_answered_at_most_twice_a_second() {
         let mut net = Net::new(&[true, false]);
         net.join(1, 0);
-        net.tick(3);
+        net.tick(2);
         let from = net.nodes[1].public;
         let answers = |net: &mut Net, later: Duration, asked: usize| {
             net.now += later;
@@ -4942,12 +4973,7 @@ mod tests {
         net.join(1, 0);
         for second in 0..10u8 {
             net.now += Duration::from_secs(1);
-            let (network, now) = (net.id(0), net.now);
-            for applicant in net.nodes[0].core.applicants(&network) {
-                net.nodes[0]
-                    .core
-                    .decide(&network, &applicant.identity, true, now);
-            }
+            let now = net.now;
             net.post();
             for node in &mut net.nodes {
                 node.core.tick(now, &mut node.out);
@@ -5107,6 +5133,7 @@ mod tests {
     fn a_player_comes_back_through_a_code_without_being_asked() {
         let mut net = Net::network(2);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.events(0);
         net.events(1);
         net.join(1, 0);
@@ -5122,6 +5149,7 @@ mod tests {
     fn an_admission_counts_only_with_the_list_it_names() {
         let mut net = Net::new(&[true, false, true]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         let round = |net: &mut Net, lost: &[usize]| {
             let mut seen = 0;
             net.round(|sender, receiver, datagram| {
@@ -5157,6 +5185,7 @@ mod tests {
     fn a_joiner_takes_only_a_list_that_names_it_and_its_inviter() {
         let mut net = Net::new(&[true, false, true]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(1);
         net.decide(0, 1, true);
@@ -5325,6 +5354,7 @@ mod tests {
         net.join(1, 0);
         net.tick(5);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(2, 0);
         net.tick(2);
         net.decide(0, 2, true);
@@ -5487,6 +5517,7 @@ mod tests {
     fn an_applicant_accepted_after_the_network_filled_up_reads_that_it_is_full() {
         let mut net = Net::new(&[true, false]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(3);
         fill(&mut net.nodes[0].core, "Guest");
@@ -5561,6 +5592,7 @@ mod tests {
         net.tick(10);
         assert_eq!(net.link(1, 0), Link::Direct);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(3);
         net.decide(0, 1, false);
@@ -5577,6 +5609,7 @@ mod tests {
         net.tick(5);
         assert_eq!(net.code(1), code);
         net.nodes[1].approving = false;
+        net.lock(1, true);
         net.join(2, 1);
         net.tick(3);
         assert_eq!(asking(&net, 1, &net.id(1)), [net.key(2)]);
@@ -5657,6 +5690,7 @@ mod tests {
         for full in [false, true] {
             let mut net = Net::new(&[true, true, true]);
             net.nodes[0].approving = false;
+            net.lock(0, true);
             let secret = net.code(0);
             net.join(1, 0);
             let letter = net.letter(1).unwrap();
@@ -5733,6 +5767,7 @@ mod tests {
     fn a_joiner_learns_the_host_only_from_its_reply_and_never_from_a_punch() {
         let mut net = Net::new(&[false, true]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(2);
         let (from, now) = (net.nodes[0].public, net.now);
@@ -5854,8 +5889,9 @@ mod tests {
     #[test]
     fn a_mutual_join_waits_for_both_approvals() {
         let mut net = Net::new(&[true, true]);
-        for node in &mut net.nodes {
-            node.approving = false;
+        for node in [0, 1] {
+            net.nodes[node].approving = false;
+            net.lock(node, true);
         }
         net.join(1, 0);
         net.join(0, 1);
@@ -5877,6 +5913,7 @@ mod tests {
     fn a_host_who_is_joining_elsewhere_still_admits_other_players() {
         let mut net = Net::new(&[true, false, false]);
         net.nodes[2].approving = false;
+        net.lock(2, true);
         net.join(0, 2);
         net.join(1, 0);
         net.tick(8);
@@ -6286,6 +6323,15 @@ mod tests {
         net.tick(EAGER.as_secs() + IDLE_BEATS);
         net.cut = vec![(0, 2), (2, 0), (1, 2), (2, 1)];
         net.tick(IDLE_BEATS + PATH_SILENCE.as_secs() + EAGER.as_secs());
+        let searched = |net: &Net| {
+            let core = &net.nodes[0].core;
+            let slot = core.slot(net.address(2)).unwrap();
+            core.peers[slot].as_ref().unwrap().searched
+        };
+        let before = searched(&net);
+        while searched(&net) == before {
+            net.tick(1);
+        }
         net.restart(2);
         net.cut.clear();
         net.tick(2);
@@ -6389,6 +6435,7 @@ mod tests {
         assert_eq!(net.code(0), old);
         assert!(!net.holds(1, 0));
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(1, 0);
         net.tick(5);
         assert_eq!(net.nodes[0].core.applicants(&net.id(0)).len(), 1);
@@ -6527,7 +6574,7 @@ mod tests {
         net.join(1, 0);
         net.tick(5);
         net.join(2, 0);
-        net.tick(3);
+        net.tick(2);
         assert!(net.nodes[2].core.joining.as_ref().unwrap().from.is_some());
         let forged: SocketAddr = "203.0.113.200:4000".parse().unwrap();
         net.nodes[2].public = forged;
@@ -6580,10 +6627,39 @@ mod tests {
     }
 
     #[test]
+    fn a_player_who_leaves_before_the_host_has_heard_of_it_is_gone_for_everyone() {
+        let mut net = Net::network(4);
+        net.nodes.extend(Net::new(&[true; 5]).nodes.split_off(4));
+        let network = net.id(0);
+        net.tick(ARRIVAL.as_secs());
+        net.close(0);
+        for _ in 0..2 {
+            net.join(4, 0);
+            net.tick(2);
+            net.decide_in(1, &network, 4, true);
+            net.tick(6);
+            assert!((1..5).all(|player| net.unlisted(player, &network) == 1));
+            net.events(2);
+            net.part(4, 0);
+            assert!((1..4).all(|player| net.unlisted(player, &network) == 0));
+            assert!(net.events(2).contains(&Event::Roster(network)));
+            assert!(net.nodes[2].core.place(&net.key(4)).is_none());
+        }
+        net.part(3, 0);
+        assert_eq!(net.names(1, 0).len(), 4);
+        net.reopen(0);
+        net.tick(40);
+        for player in 0..3 {
+            assert_eq!(net.names(player, 0), [name(0), name(1), name(2)]);
+        }
+    }
+
+    #[test]
     fn a_player_who_is_removed_or_leaves_must_be_approved_again_despite_an_old_letter() {
         for removed in [true, false] {
             let mut net = Net::new(&[true, false]);
             net.nodes[0].approving = false;
+            net.lock(0, true);
             net.join(1, 0);
             net.tick(3);
             let old = net.letter(1).unwrap();
@@ -7021,6 +7097,7 @@ mod tests {
         net.join(1, 0);
         net.tick(5);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         net.join(2, 0);
         net.tick(3);
         let guest = net.key(2);
@@ -7401,6 +7478,8 @@ mod tests {
         let mut net = Net::new(&[true, true, true]);
         net.nodes[0].approving = false;
         let (first, second) = (net.id(0), net.create(0));
+        net.lock_in(0, &first, true);
+        net.lock_in(0, &second, true);
         assert_ne!(net.code(0), *net.nodes[0].core.invite(&second).unwrap());
         net.join(1, 0);
         net.join_to(2, 0, &second);
@@ -7457,6 +7536,8 @@ mod tests {
         let mut net = Net::new(&[true, true]);
         net.nodes[0].approving = false;
         let (first, second) = (net.id(0), net.create(0));
+        net.lock_in(0, &first, true);
+        net.lock_in(0, &second, true);
         net.join(1, 0);
         net.tick(2);
         net.decide_in(0, &first, 1, false);
@@ -7499,9 +7580,7 @@ mod tests {
         let (before, code) = (state(&net), net.code(0));
         net.renew(0);
         assert_ne!(net.code(0), code);
-        net.act(0, |core, now, out| {
-            core.lock(&first, true, now, out);
-        });
+        net.lock(0, true);
         assert!(net.list(0, &first).unwrap().locked());
         net.act(0, |core, now, out| core.remove(&first, &guest, now, out));
         net.tick(5);
@@ -7511,6 +7590,7 @@ mod tests {
         assert!(net.list(1, &first).is_none());
         assert_eq!(net.link(0, 1), Link::Direct);
         net.nodes[0].approving = false;
+        net.lock_in(0, &second, true);
         net.join_to(2, 0, &second);
         net.tick(3);
         let newcomer = net.key(2);
@@ -7568,6 +7648,7 @@ mod tests {
     fn deleting_a_network_declines_its_requests_and_kills_its_code() {
         let mut net = Net::new(&[true, false, true, true]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         let (first, second) = (net.id(0), net.create(0));
         let entry = &net.nodes[0].core.hosting[0];
         let (door, boot) = (Some(entry.secret), entry.boot_public);
@@ -7793,6 +7874,8 @@ mod tests {
         net.tick(5);
         net.nodes[0].approving = false;
         let (first, second) = (net.id(0), net.create(0));
+        net.lock_in(0, &first, true);
+        net.lock_in(0, &second, true);
         net.join_to(1, 0, &second);
         net.tick(3);
         assert_eq!(asking(&net, 0, &second), [net.key(1)]);
@@ -7870,6 +7953,118 @@ mod tests {
     }
 
     #[test]
+    fn a_player_lets_a_newcomer_in_while_the_host_is_away_and_the_host_signs_it_later() {
+        let mut net = Net::new(&[true; 4]);
+        for guest in [1, 2] {
+            net.join(guest, 0);
+            net.tick(5);
+        }
+        net.tick(ARRIVAL.as_secs());
+        let network = net.id(0);
+        net.close(0);
+        net.join(3, 0);
+        net.tick(5);
+        let everyone: Vec<String> = (0..4).map(name).collect();
+        for player in 1..4 {
+            assert_eq!(net.names(player, 0), everyone);
+            assert_eq!(net.unlisted(player, &network), 1);
+        }
+        assert!(net.events(3).contains(&Event::Roster(network)));
+        net.tick(10);
+        assert_eq!(
+            (net.link(3, 1), net.link(3, 2)),
+            (Link::Direct, Link::Direct)
+        );
+        assert_eq!(net.names(0, 0), [name(0), name(1), name(2)]);
+        net.reopen(0);
+        net.tick(5);
+        for player in 0..4 {
+            assert_eq!(net.names(player, 0), everyone);
+            assert_eq!(net.unlisted(player, &network), 0);
+            assert_eq!(net.list(player, &network), net.list(0, &network));
+        }
+    }
+
+    #[test]
+    fn an_open_network_takes_everyone_with_the_code_with_and_without_the_host() {
+        let mut net = Net::new(&[true; 5]);
+        net.nodes[0].approving = false;
+        let network = net.id(0);
+        net.join(1, 0);
+        net.tick(5);
+        assert!(net.holds(1, 0));
+        net.tick(ARRIVAL.as_secs());
+        net.close(0);
+        net.join(2, 0);
+        net.tick(5);
+        assert_eq!(net.names(2, 0), [name(0), name(1), name(2)]);
+        net.reopen(0);
+        net.tick(5);
+        assert_eq!(net.unlisted(1, &network), 0);
+        net.lock(0, true);
+        net.join(3, 0);
+        net.tick(5);
+        assert!(net.nodes[3].core.joining());
+        assert_eq!(asking(&net, 0, &network), [net.key(3)]);
+        net.lock(0, false);
+        assert!(asking(&net, 0, &network).is_empty());
+        net.tick(5);
+        assert!(net.holds(3, 0) && !net.nodes[3].core.joining());
+    }
+
+    #[test]
+    fn a_locked_network_asks_nobody_but_its_host() {
+        let mut net = Net::new(&[true; 3]);
+        net.nodes[0].approving = false;
+        let (network, newcomer) = (net.id(0), net.key(2));
+        net.lock(0, true);
+        net.join(1, 0);
+        net.tick(5);
+        assert_eq!(asking(&net, 0, &network), [net.key(1)]);
+        assert!(net.nodes[1].core.joining() && net.names(0, 0).len() == 1);
+        net.decide(0, 1, true);
+        net.tick(ARRIVAL.as_secs() + 5);
+        assert!(net.holds(1, 0) && net.list(1, &network).unwrap().locked());
+        let refused = |net: &mut Net| {
+            assert!(asking(net, 1, &network).is_empty());
+            net.decide_in(1, &network, 2, true);
+            net.tick(5);
+            assert!(net.nodes[1].core.hosting[1].requests.is_empty());
+            assert!(net.nodes[2].core.joining() && net.names(1, 0).len() == 2);
+        };
+        net.close(0);
+        net.join(2, 0);
+        net.tick(5);
+        refused(&mut net);
+        net.reopen(0);
+        net.tick(20);
+        assert_eq!(asking(&net, 0, &network), [newcomer]);
+        refused(&mut net);
+        net.decide(0, 2, true);
+        net.tick(5);
+        assert_eq!(net.names(2, 0), [name(0), name(1), name(2)]);
+        assert_eq!(net.unlisted(1, &network), 0);
+    }
+
+    #[test]
+    fn a_player_cannot_answer_a_request_it_holds_from_before_the_lock() {
+        let mut net = Net::network(3);
+        net.nodes.extend(Net::new(&[true; 4]).nodes.split_off(3));
+        let (network, newcomer) = (net.id(0), net.key(3));
+        net.cut = (0..3)
+            .flat_map(|player| [(player, 3), (3, player)])
+            .collect();
+        net.join(3, 0);
+        net.tick(2);
+        net.lock(0, true);
+        net.decide_in(1, &network, 3, true);
+        assert!(asking(&net, 1, &network).is_empty());
+        let mut held = net.nodes[1].core.hosting[1].requests.iter();
+        let held = held.find(|request| request.applicant.identity == newcomer);
+        assert!(!held.unwrap().accepted);
+    }
+
+    #[test]
     fn the_host_and_one_player_look_for_letters_and_two_players_do_without_the_host() {
         let mut net = Net::network(5);
         let network = net.id(0);
@@ -7907,47 +8102,47 @@ mod tests {
     }
 
     #[test]
-    fn a_request_reaches_nobody_but_the_host() {
-        let mut net = Net::new(&[true; 3]);
-        net.join(1, 0);
-        net.tick(ARRIVAL.as_secs());
-        net.nodes[0].approving = false;
-        let (network, newcomer) = (net.id(0), net.key(2));
-        let refused = |net: &mut Net| {
-            assert!(asking(net, 1, &network).is_empty());
-            net.decide_in(1, &network, 2, true);
+    fn a_letter_for_the_host_alone_is_not_passed_on() {
+        for alone in [false, true] {
+            let mut net = Net::network(3);
+            net.nodes.extend(Net::new(&[true; 4]).nodes.split_off(3));
+            net.nodes[3].old = alone;
+            let network = net.id(0);
+            net.tick(ARRIVAL.as_secs());
+            net.join(3, 0);
             net.tick(5);
-            assert!(net.nodes[1].core.hosting[1].requests.is_empty());
-            assert!(net.nodes[2].core.joining() && net.names(1, 0).len() == 2);
-        };
-        net.close(0);
-        net.join(2, 0);
-        net.tick(5);
-        refused(&mut net);
-        net.reopen(0);
-        net.tick(20);
-        assert_eq!(asking(&net, 0, &network), [newcomer]);
-        refused(&mut net);
-        net.decide(0, 2, true);
-        net.tick(5);
-        assert_eq!(net.names(2, 0), [name(0), name(1), name(2)]);
-        assert_eq!(net.unlisted(1, &network), 0);
+            assert_eq!(net.listed(3, &network).len(), 4);
+            let newcomer = net.key(3);
+            for player in [1, 2] {
+                let mut held = net.nodes[player].core.hosting[1].requests.iter();
+                let passed = held.any(|request| request.applicant.identity == newcomer);
+                assert_eq!(passed, !alone);
+            }
+        }
     }
 
     #[test]
-    fn a_letter_for_the_host_alone_is_not_passed_on() {
-        let mut net = Net::network(3);
-        net.nodes.extend(Net::new(&[true; 4]).nodes.split_off(3));
-        (net.nodes[0].approving, net.nodes[3].old) = (false, true);
-        let network = net.id(0);
-        net.tick(ARRIVAL.as_secs());
-        net.join(3, 0);
-        net.tick(3);
-        let asked = [0, 1, 2].map(|player| asking(&net, player, &network).len());
-        assert_eq!(asked, [1, 0, 0]);
-        net.decide(0, 3, true);
-        net.tick(5);
-        assert_eq!(net.listed(3, &network).len(), 4);
+    fn the_next_player_takes_its_turn_when_the_first_cannot_connect_to_a_newcomer() {
+        for acquainted in [false, true] {
+            let mut net = Net::network(3);
+            net.nodes.extend(Net::new(&[true; 4]).nodes.split_off(3));
+            if acquainted {
+                net.join(3, 2);
+                net.tick(5);
+            }
+            net.tick(ARRIVAL.as_secs());
+            net.close(0);
+            net.cut = vec![(1, 3), (3, 1)];
+            net.join(3, 0);
+            net.tick(TURN.as_secs());
+            assert_eq!(net.nodes[2].core.reaches(&net.key(3)), acquainted);
+            assert!(net.nodes[3].core.joining());
+            assert_eq!(net.nodes[2].core.accepted(&net.id(0)), []);
+            net.tick(5);
+            assert_eq!(net.names(3, 0).len(), 4);
+            net.tick(PATH_SILENCE.as_secs() * 2);
+            assert_eq!(net.link(3, 1), Link::Relayed);
+        }
     }
 
     #[test]
@@ -7976,16 +8171,18 @@ mod tests {
     }
 
     #[test]
-    fn everyone_who_waits_behind_a_router_gets_in_when_the_host_accepts_them_at_once() {
+    fn everyone_who_waits_behind_a_router_gets_in_once_the_network_is_unlocked() {
         let mut net = Net::new(&[false; 7]);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         for guest in 1..7 {
             net.join(guest, 0);
             net.tick(2);
         }
-        assert_eq!(net.nodes[0].core.applicants(&net.id(0)).len(), 6);
-        for guest in 1..7 {
-            net.decide(0, guest, true);
+        assert_eq!(asking(&net, 0, &net.id(0)).len(), 6);
+        net.lock(0, false);
+        for _ in 0..6 {
+            net.act(0, |core, now, out| core.tick(now, out));
         }
         assert_eq!(net.nodes[0].core.punches.len(), 6);
         net.tick(10);
@@ -7993,9 +8190,45 @@ mod tests {
     }
 
     #[test]
+    fn an_open_network_lets_no_more_newcomers_in_than_there_are_places() {
+        let mut net = Net::new(&[true]);
+        for seed in 0..NETWORK_LIMIT as u8 + 5 {
+            net.ask(seed);
+        }
+        net.tick(5);
+        let core = &net.nodes[0].core;
+        assert_eq!(core.accepted(&net.id(0)).len(), NETWORK_LIMIT - 1);
+    }
+
+    #[test]
+    fn a_player_who_is_out_again_leaves_no_request_behind() {
+        for leaves in [false, true] {
+            let mut net = Net::network(3);
+            net.nodes.extend(Net::new(&[true; 4]).nodes.split_off(3));
+            let (network, guest) = (net.id(0), net.key(3));
+            let held = |net: &Net, player: usize| {
+                let core = &net.nodes[player].core;
+                let mut requests = core.hosting[core.hosted(&network).unwrap()].requests.iter();
+                requests.any(|request| request.applicant.identity == guest)
+            };
+            net.join(3, 0);
+            net.tick(5);
+            assert_eq!(net.link(3, 0), Link::Direct);
+            assert!(held(&net, 1) && held(&net, 2));
+            if leaves {
+                net.part(3, 0);
+            } else {
+                net.act(0, |core, now, out| core.remove(&network, &guest, now, out));
+            }
+            assert!((0..3).all(|player| !held(&net, player)));
+        }
+    }
+
+    #[test]
     fn a_player_hands_on_only_real_letters_and_only_a_few_a_second_count() {
         let mut net = Net::network(3);
         net.nodes[0].approving = false;
+        net.lock(0, true);
         let network = net.id(0);
         let entry = &net.nodes[1].core.hosting[1];
         let (secret, boot) = (entry.secret, *entry.boot_public.as_bytes());
@@ -8068,6 +8301,33 @@ mod tests {
     }
 
     #[test]
+    fn a_code_leads_into_its_network_even_when_another_host_copied_its_token() {
+        let mut net = Net::new(&[true; 4]);
+        for (guest, host) in [(2, 1), (1, 0), (2, 0)] {
+            net.join(guest, host);
+            net.tick(5);
+        }
+        let (ours, theirs) = (net.id(0), net.id(1));
+        let copier = &net.nodes[1].core;
+        let (token, held) = (
+            copier.door(&ours).unwrap().token,
+            copier.door(&theirs).unwrap(),
+        );
+        let secret = [8; 32];
+        let copied = Door::seal(held.serial + 1, theirs, token, &secret, &copier.identity);
+        let copied = [&secret[..], copied.bytes()].concat();
+        net.says(1, 2, &Message::Door(&copied));
+        let tokens = [ours, theirs].map(|key| net.nodes[2].core.door(&key).unwrap().token);
+        assert_eq!(tokens, [token; 2]);
+        net.tick(ARRIVAL.as_secs());
+        net.close(0);
+        net.close(1);
+        net.join(3, 0);
+        net.tick(5);
+        assert!(net.list(3, &ours).is_some() && net.list(3, &theirs).is_none());
+    }
+
+    #[test]
     fn the_address_of_a_player_who_left_goes_to_nobody_who_lists_it_again() {
         let mut net = Net::new(&[true; 4]);
         for (guest, host) in [(1, 0), (2, 0), (3, 0), (3, 2)] {
@@ -8129,6 +8389,34 @@ mod tests {
     }
 
     #[test]
+    fn a_player_let_in_without_the_host_and_removed_by_it_is_out_for_everyone() {
+        let mut net = Net::new(&[true; 4]);
+        for guest in [1, 2] {
+            net.join(guest, 0);
+            net.tick(5);
+        }
+        net.tick(ARRIVAL.as_secs());
+        net.close(0);
+        net.join(3, 0);
+        net.tick(5);
+        assert!(net.holds(3, 0));
+        net.close(2);
+        net.reopen(0);
+        net.tick(5);
+        let (network, removed) = (net.id(0), net.key(3));
+        net.act(0, |core, now, out| {
+            core.remove(&network, &removed, now, out)
+        });
+        assert!(!net.holds(3, 0));
+        net.close(0);
+        net.reopen(2);
+        net.tick(5);
+        for player in [1, 2] {
+            assert_eq!(net.names(player, 0), [name(0), name(1), name(2)]);
+        }
+    }
+
+    #[test]
     fn players_who_lost_each_other_find_back_through_the_code_without_anyone_noticing() {
         for locked in [false, true] {
             let mut net = Net::network(3);
@@ -8147,12 +8435,12 @@ mod tests {
             net.events(2);
             let mut seconds = 0;
             while net.link(1, 2) != Link::Direct || net.link(2, 1) != Link::Direct {
+                assert!(seconds < ARRIVAL.as_secs() + 10);
                 assert!(!net.nodes[2].core.joining());
-                assert!(asking(&net, 1, &network).is_empty());
+                assert_eq!(net.nodes[1].core.accepted(&network), []);
                 net.tick(1);
                 seconds += 1;
             }
-            assert!(seconds < ARRIVAL.as_secs() + 10, "{seconds}");
             net.tick(2);
             for node in [1, 2] {
                 assert!(net.nodes[node].core.joining.is_none());
@@ -8161,6 +8449,87 @@ mod tests {
                 assert!(!events.iter().any(told));
             }
         }
+    }
+
+    #[test]
+    fn two_groups_without_a_common_player_find_each_other_through_the_code() {
+        let mut net = Net::network(3);
+        net.nodes.extend(Net::new(&[true; 5]).nodes.split_off(3));
+        let network = net.id(0);
+        net.close(1);
+        net.close(2);
+        for newcomer in [3, 4] {
+            net.join(newcomer, 0);
+            net.tick(10);
+        }
+        net.close(0);
+        net.reopen(1);
+        net.reopen(2);
+        net.tick(ARRIVAL.as_secs() - 1);
+        assert_eq!(
+            (net.link(1, 2), net.link(3, 4)),
+            (Link::Direct, Link::Direct)
+        );
+        assert_eq!(net.listed(1, &network).len(), 3);
+        assert_eq!(net.link(3, 1), Link::Offline);
+        let mut looked = Vec::new();
+        for _ in 0..10 {
+            net.tick(1);
+            let returning = |node: &usize| net.nodes[*node].core.joining.is_some();
+            looked.extend((1..5).filter(returning));
+        }
+        assert!(looked.contains(&1) && !looked.contains(&2) && !looked.contains(&4));
+        net.tick(IDLE_BEATS + 5);
+        for (player, other) in [(1, 3), (1, 4), (2, 3), (2, 4)] {
+            assert_eq!(net.link(player, other), Link::Direct);
+            assert_eq!(net.list(player, &network), net.list(other, &network));
+        }
+    }
+
+    #[test]
+    fn a_host_hears_of_players_let_in_by_someone_who_is_away() {
+        let mut net = Net::network(2);
+        net.nodes.extend(Net::new(&[true; 4]).nodes.split_off(2));
+        let network = net.id(0);
+        net.tick(ARRIVAL.as_secs());
+        net.close(0);
+        for newcomer in [2, 3] {
+            net.join(newcomer, 0);
+            net.tick(10);
+        }
+        net.close(1);
+        net.reopen(0);
+        net.tick(5);
+        assert_eq!(net.link(2, 3), Link::Direct);
+        assert_eq!(net.listed(0, &network).len(), 2);
+        net.tick(RETURN_EVERY.as_secs());
+        for player in [2, 3] {
+            assert_eq!(net.link(0, player), Link::Direct);
+            assert_eq!(net.unlisted(player, &network), 0);
+            assert_eq!(net.list(player, &network), net.list(0, &network));
+        }
+        assert_eq!(net.listed(0, &network).len(), 4);
+    }
+
+    #[test]
+    fn a_host_met_through_another_network_hears_of_a_player_let_in_without_it() {
+        let mut net = Net::new(&[true; 3]);
+        let (first, second) = (net.id(0), net.create(0));
+        net.join_to(1, 0, &first);
+        net.join_to(2, 0, &second);
+        net.tick(ARRIVAL.as_secs() + 5);
+        net.close(0);
+        net.join_to(2, 0, &first);
+        net.tick(5);
+        assert_eq!(net.unlisted(2, &first), 1);
+        net.close(1);
+        net.reopen(0);
+        net.tick(5);
+        assert_eq!(net.link(0, 2), Link::Direct);
+        assert_eq!(net.listed(0, &first).len(), 2);
+        net.tick(RETURN_EVERY.as_secs());
+        assert_eq!(net.listed(0, &first).len(), 3);
+        assert_eq!(net.list(2, &first), net.list(0, &first));
     }
 
     #[test]
@@ -8230,6 +8599,28 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_player_who_comes_back_by_itself_only_learns_that_it_is_out() {
+        let mut net = Net::network(3);
+        let (network, removed) = (net.id(0), net.key(2));
+        net.nodes[2].off = true;
+        net.act(0, |core, now, out| {
+            core.remove(&network, &removed, now, out)
+        });
+        net.close(0);
+        net.nodes[1].public = "198.51.100.1:4000".parse().unwrap();
+        net.tick(ARRIVAL.as_secs() + JOIN_PATIENCE.as_secs());
+        net.reopen(2);
+        for _ in 0..ARRIVAL.as_secs() + 10 {
+            net.tick(1);
+            assert_eq!(net.nodes[1].core.accepted(&network), []);
+        }
+        assert!(net.list(2, &network).is_none());
+        assert!(net.events(2).contains(&Event::Removed(network)));
+        assert!(net.nodes[2].core.joining.is_none());
+        assert_eq!(net.names(1, 0), [name(0), name(1)]);
+    }
+
+    #[test]
     fn a_removed_player_stays_out_even_when_its_mark_made_way_for_new_players() {
         let mut net = Net::network(3);
         let (network, removed) = (net.id(0), net.key(2));
@@ -8255,9 +8646,57 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_player_who_enters_the_code_again_asks_like_a_newcomer() {
+    fn a_player_who_missed_the_last_place_learns_that_it_is_out() {
+        let mut net = Net::network(2);
+        net.nodes.extend(Net::new(&[true; 3]).nodes.split_off(2));
+        let network = net.id(0);
+        net.tick(ARRIVAL.as_secs());
+        net.close(0);
+        net.join(2, 0);
+        net.tick(5);
+        assert_eq!(net.unlisted(2, &network), 1);
+        net.close(1);
+        net.close(2);
+        net.reopen(0);
+        net.act(0, |core, _, _| fill(core, "Guest"));
+        net.reopen(2);
+        net.tick(ARRIVAL.as_secs() + 15);
+        assert!(net.list(2, &network).is_none());
+        assert!(net.events(2).contains(&Event::Removed(network)));
+        assert_eq!(net.names(0, 0).len(), NETWORK_LIMIT);
+    }
+
+    #[test]
+    fn a_removed_player_who_enters_the_code_again_counts_as_a_newcomer() {
+        for locked in [false, true] {
+            let mut net = Net::network(3);
+            net.nodes[0].approving = false;
+            net.lock(0, locked);
+            let (network, removed) = (net.id(0), net.key(2));
+            net.act(0, |core, now, out| {
+                core.remove(&network, &removed, now, out)
+            });
+            net.tick(ARRIVAL.as_secs());
+            net.close(0);
+            net.join(2, 0);
+            net.tick(5);
+            assert_eq!(net.holds(2, 0), !locked);
+            net.reopen(0);
+            net.tick(20);
+            assert_eq!(asking(&net, 0, &network).len(), usize::from(locked));
+            net.decide(0, 2, true);
+            net.tick(5);
+            for player in 0..3 {
+                assert_eq!(net.names(player, 0), [name(0), name(1), name(2)]);
+                assert_eq!(net.unlisted(player, &network), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_player_let_in_again_after_its_removal_comes_back_by_itself_to_a_host_who_never_heard_of_it()
+     {
         let mut net = Net::network(3);
-        net.nodes[0].approving = false;
         let (network, removed) = (net.id(0), net.key(2));
         net.act(0, |core, now, out| {
             core.remove(&network, &removed, now, out)
@@ -8266,15 +8705,12 @@ mod tests {
         net.close(0);
         net.join(2, 0);
         net.tick(5);
-        assert!(!net.holds(2, 0));
+        assert_eq!(net.unlisted(2, &network), 1);
+        net.close(1);
         net.reopen(0);
-        net.tick(20);
-        assert_eq!(asking(&net, 0, &network), [removed]);
-        net.decide(0, 2, true);
-        net.tick(5);
-        for player in 0..3 {
-            assert_eq!(net.names(player, 0), [name(0), name(1), name(2)]);
-        }
+        net.tick(RETURN_EVERY.as_secs());
+        assert_eq!(net.names(0, 0), [name(0), name(1), name(2)]);
+        assert_eq!(net.list(2, &network), net.list(0, &network));
     }
 
     #[test]
@@ -8282,7 +8718,7 @@ mod tests {
         let mut net = Net::network(2);
         net.nodes.extend(Net::new(&[true; 3]).nodes.split_off(2));
         let network = net.id(0);
-        net.act(0, |core, now, out| core.lock(&network, true, now, out));
+        net.lock(0, true);
         net.tick(ARRIVAL.as_secs());
         net.close(0);
         let door = net.nodes[1].core.hosting[1].secret;
@@ -8322,6 +8758,27 @@ mod tests {
         assert_eq!(net.link(2, 1), Link::Direct);
         assert_eq!(net.names(1, 0), [name(0), name(1), name(2)]);
         assert_eq!(net.list(1, &network), net.list(2, &network));
+    }
+
+    #[test]
+    fn a_player_refuses_through_the_answer_and_the_host_through_the_tunnel() {
+        let mut net = Net::network(2);
+        net.nodes.extend(Net::new(&[true; 3]).nodes.split_off(2));
+        let network = net.id(0);
+        net.tick(ARRIVAL.as_secs());
+        net.act(0, |core, now, out| {
+            fill(core, "Guest");
+            core.spread(&network, now, out);
+        });
+        net.close(0);
+        net.join(2, 0);
+        let mut letter = net.letter(2).unwrap();
+        let door = net.nodes[1].core.hosting[1].secret;
+        letter.door = Some(door);
+        let guest = letter.guest;
+        net.act(1, |core, now, out| core.letter(&network, letter, now, out));
+        let full = Event::Reply(guest, Some(door), Verdict::Refused(Refusal::Full));
+        assert!(net.nodes[1].events.contains(&full));
     }
 
     #[test]

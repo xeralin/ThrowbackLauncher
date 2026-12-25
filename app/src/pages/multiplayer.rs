@@ -323,7 +323,7 @@ impl MultiplayerPage {
             }
             if network.own {
                 let lock = self.lock_button(key, locked, window, cx);
-                let lock = lock.when(!on || !crowded, disable);
+                let lock = lock.when(!on, disable);
                 let delete = self.delete_button(key, crowded, window, cx);
                 tools.extend([lock, delete].map(IntoElement::into_any_element));
             } else {
@@ -579,11 +579,11 @@ impl MultiplayerPage {
     fn join_dialog(&self, view: &View, window: &mut Window, cx: &mut Context<Self>) -> Deferred {
         let cancel = secondary("multiplayer-join-cancel", "Cancel", window, cx)
             .on_click(cx.listener(|page, _, window, cx| page.close(window, cx)));
-        let request = primary("multiplayer-request", "Request", window, cx);
+        let join = primary("multiplayer-join-confirm", "Join", window, cx);
         let typed = !self.code.read(cx).text().is_empty();
-        let request = match view.online && typed {
-            true => request.on_click(cx.listener(|page, _, _, cx| page.enter(cx))),
-            false => disable(request),
+        let join = match view.online && typed {
+            true => join.on_click(cx.listener(|page, _, _, cx| page.enter(cx))),
+            false => disable(join),
         };
         let body = match view.online {
             true => text_field(&self.code, window, cx).into_any_element(),
@@ -597,7 +597,7 @@ impl MultiplayerPage {
         self.modal
             .sheet(body)
             .title("Join network")
-            .footer([cancel, request])
+            .footer([cancel, join])
             .form()
             .on_close(window.handler_for(&cx.entity(), Self::close))
             .on_confirm(window.handler_for(&cx.entity(), |page, _, cx| page.enter(cx)))
@@ -954,23 +954,23 @@ mod tests {
                 page.code.update(cx, |input, cx| input.set_text("abc", cx));
                 page.enter(cx);
             });
-            click(cx, "Request");
+            click(cx, "Join");
             assert!(entered(cx).is_empty());
             restage(cx, "own=1");
-            click(cx, "Request");
+            click(cx, "Join");
             assert_eq!(entered(cx), ["abc"]);
         }
 
         #[gpui::test]
-        fn a_code_is_requested_from_the_join_dialog(cx: &mut gpui::TestAppContext) {
+        fn a_code_is_entered_in_the_join_dialog(cx: &mut gpui::TestAppContext) {
             let (page, cx, _dir) = staged(cx, "");
             click(cx, "Join network");
             assert!(open(&page, cx));
-            click(cx, "Request");
+            click(cx, "Join");
             assert!(entered(cx).is_empty());
             cx.simulate_input(" 3n8M-2k7q");
             assert_eq!(held(&page, cx), "3n8M2k7q");
-            click(cx, "Request");
+            click(cx, "Join");
             assert_eq!(entered(cx), ["3n8M2k7q"]);
         }
 
@@ -1194,10 +1194,10 @@ mod tests {
         }
 
         #[gpui::test]
-        fn the_lock_rests_until_another_player_is_in_the_network(cx: &mut gpui::TestAppContext) {
+        fn a_network_is_locked_with_and_without_other_players(cx: &mut gpui::TestAppContext) {
             let (_, cx, _dir) = staged(cx, "own=1");
             click_at(cx, at(LOCK_AT, FIRST));
-            assert!(sent(cx).is_empty());
+            assert_eq!(sent(cx), [Request::Lock(network_key(0), true)]);
             restage(cx, "own=1,players=1");
             click_at(cx, at(LOCK_AT, FIRST));
             assert_eq!(sent(cx), [Request::Lock(network_key(0), true)]);

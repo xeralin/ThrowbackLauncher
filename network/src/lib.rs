@@ -978,9 +978,8 @@ mod tests {
         }
 
         fn joins(&self, host: &Instance) {
-            self.asks(host);
             let network = host.network();
-            host.client.decide(&network, &self.client.identity(), true);
+            assert_eq!(self.client.enter(&host.invite()), Ok(()));
             wait("the network to form", || {
                 direct(&self.client.view(), network) && direct(&host.client.view(), network)
             });
@@ -1117,6 +1116,7 @@ mod tests {
         let (host, guest) = (instance("create", "Host"), instance("create", "Guest"));
         assert!(host.client.view().networks.is_empty());
         let alpha = host.create();
+        host.client.lock(&alpha, true);
         guest.asks(&host);
         let view = host.client.view();
         assert_eq!(keys(&view), [alpha]);
@@ -1146,6 +1146,7 @@ mod tests {
         let code = invite::code(&host.secret(&two));
         assert_ne!(host.invite(), code);
         first.joins(&host);
+        host.client.lock(&two, true);
         assert_eq!(second.client.enter(&code), Ok(()));
         let identity = second.client.identity();
         wait("the request for the second network", || {
@@ -1156,6 +1157,7 @@ mod tests {
         wait("the second network to form", || {
             direct(&second.client.view(), two)
         });
+        host.client.lock(&two, false);
         host.client.lock(&one, true);
         let shown = |view: &View| -> Vec<(Key, bool)> {
             let networks = view.networks.iter();
@@ -1204,6 +1206,7 @@ mod tests {
     fn a_new_code_turns_a_waiting_player_away() {
         let (host, guest) = (instance("renew", "Host"), instance("renew", "Guest"));
         let network = host.create();
+        host.client.lock(&network, true);
         guest.asks(&host);
         let before = host.secret(&network);
         host.client.renew(&network);
@@ -1216,25 +1219,36 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_reaches_the_members_turns_a_waiting_player_away_and_outlasts_a_restart() {
+    fn a_locked_network_is_asked_an_open_one_takes_everyone_and_the_lock_outlasts_a_restart() {
         let host = instance("lock", "Host");
         let (member, guest) = (instance("lock", "Member"), instance("lock", "Guest"));
         let network = host.create();
-        member.joins(&host);
-        guest.asks(&host);
-        host.client.lock(&network, true);
-        assert!(host.client.view().networks[0].locked);
-        assert!(host.applicants(&network).is_empty());
-        guest.hears(Update::Refused(Refusal::Locked));
-        assert!(guest.client.view().joining.is_none());
         let locked = |instance: &Instance| {
             held(&instance.client.view(), network).is_some_and(|held| held.locked)
         };
+        assert!(!locked(&host));
+        host.client.lock(&network, true);
+        assert!(locked(&host));
+        host.client.lock(&network, false);
+        member.joins(&host);
+        host.client.lock(&network, true);
         wait("the lock to reach the member", || locked(&member));
+        member.client.lock(&network, false);
+        assert!(locked(&member));
         let folder = host.folder.clone();
         host.client.close();
+        assert!(super::stored(folder.join("multiplayer.toml"), "Host")[0].locked);
         let host = start(&folder, "Host");
         assert!(locked(&host));
+        guest.asks(&host);
+        assert!(guest.client.view().joining.is_some());
+        host.client.lock(&network, false);
+        assert!(host.applicants(&network).is_empty());
+        wait("the waiting player to get in", || {
+            direct(&guest.client.view(), network)
+                && names(&host.client.view(), network) == ["Guest", "Host", "Member"]
+        });
+        wait("the member to hear it", || !locked(&member));
         host.client.delete(&network);
         assert!(host.client.view().networks.is_empty());
         host.close();
@@ -1562,6 +1576,12 @@ mod tests {
         };
         for player in [&host, &first, &second] {
             assert_eq!(shown(player).as_ref(), Some(&code));
+        }
+        host.client.lock(&network, true);
+        for player in [&host, &first, &second] {
+            wait("the lock", || {
+                held(&player.client.view(), network).is_some_and(|held| held.locked)
+            });
         }
         newcomer.asks(&host);
         let identity = newcomer.client.identity();

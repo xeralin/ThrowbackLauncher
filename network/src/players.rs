@@ -304,7 +304,6 @@ impl Roster {
         gone.truncate(NETWORK_LIMIT - players.len());
         let owned = identity.key() == self.network() && sound(&players, &gone);
         if owned {
-            let locked = locked && players.len() > 1;
             *self = Self::seal(serial.max(next), locked, players, gone, identity);
         }
         owned
@@ -312,8 +311,7 @@ impl Roster {
 
     pub fn lock(&mut self, locked: bool, serial: u64, identity: &Identity) -> bool {
         let (players, gone) = (self.players.clone(), self.gone.clone());
-        let changed = self.locked != locked && players.len() > 1;
-        changed && self.renew(locked, players, gone, serial, identity)
+        self.locked != locked && self.renew(locked, players, gone, serial, identity)
     }
 
     pub fn rename(&mut self, player: &Key, name: &str, serial: u64, identity: &Identity) -> bool {
@@ -739,10 +737,10 @@ pub mod tests {
     }
 
     #[test]
-    fn a_lock_travels_in_the_signed_list_and_holds_only_while_others_are_listed() {
+    fn a_lock_travels_in_the_signed_list_and_holds_until_it_is_opened() {
         let (network, guest, other) = (identity(), identity(), identity());
         let mut roster = founded(&network);
-        assert!(!roster.lock(true, 2, &network) && !roster.locked());
+        assert!(!roster.locked());
         roster.admit(guest.key(), "Guest", 2, &network).unwrap();
         let mut held = roster.clone();
         assert!(!roster.lock(true, 3, &guest) && !roster.locked());
@@ -767,10 +765,11 @@ pub mod tests {
         assert!(roster.remove(&other.key(), 7, &network) && roster.locked());
         assert!(roster.lock(false, 8, &network) && !roster.locked());
         assert!(roster.lock(true, 9, &network));
-        assert!(roster.remove(&guest.key(), 10, &network) && !roster.locked());
-        roster.admit(other.key(), "Other", 11, &network).unwrap();
-        assert!(!roster.locked() && roster.lock(true, 12, &network));
-        assert!(roster.clear(13, &network) && !roster.locked());
+        assert!(roster.remove(&guest.key(), 10, &network));
+        assert!(roster.locked() && roster.players().len() == 1);
+        assert!(roster.lock(false, 11, &network) && roster.lock(true, 12, &network));
+        roster.admit(other.key(), "Other", 13, &network).unwrap();
+        assert!(roster.locked() && roster.clear(14, &network) && !roster.locked());
     }
 
     #[test]
