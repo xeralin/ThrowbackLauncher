@@ -134,7 +134,7 @@ pub fn unlock() {
     let (class, copy) = (at(unlock.class), COPIES[0].load(Ordering::Relaxed));
     let mut entries = [0; 32];
     let mut found = 0;
-    mem::objects(class, copy, |object, _| {
+    mem::objects(class, copy, |object| {
         if found < entries.len() {
             entries[found] = object;
             found += 1;

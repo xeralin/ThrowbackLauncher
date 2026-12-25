@@ -524,7 +524,7 @@ pub fn apply(now: bool) {
     SCANNED.store(ticks, Ordering::Relaxed);
     if now {
         let mut found = 0;
-        mem::objects(at(tree.root), at(tree.root), |object, _| {
+        mem::objects(at(tree.root), at(tree.root), |object| {
             if found < 8 {
                 learn(object);
                 found += 1;

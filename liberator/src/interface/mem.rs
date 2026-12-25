@@ -23,7 +23,6 @@ use crate::own::{self, HEAPS};
 
 const CHUNK: usize = 1 << 18;
 const WINDOW: usize = 1 << 12;
-const OBJECT: u64 = 0x100;
 const USER_SPACE: Range<u64> = 0x10000..0x7FFF_FFFF_0000;
 
 global_asm!(
@@ -399,38 +398,25 @@ fn regions(range: Range<u64>) -> impl Iterator<Item = Range<u64>> {
 }
 
 pub fn each(offset: u64, first: u64, second: u64, mut found: impl FnMut(u64)) {
-    each_region(HEAPS, offset, first, second, |hit, _| found(hit));
-}
-
-pub fn objects(first: u64, second: u64, mut found: impl FnMut(u64, u64)) {
-    each_region(HEAPS, 0, first, second, |object, region| {
-        if object + OBJECT > region.end {
-            return;
-        }
-        if let Some(next) = read::<u64>(object + 8).filter(|&next| readable(next, 8)) {
-            found(object, next);
-        }
-    });
-}
-
-fn each_region(
-    range: Range<u64>,
-    offset: u64,
-    first: u64,
-    second: u64,
-    mut found: impl FnMut(u64, &Range<u64>),
-) {
-    for region in regions(range) {
+    for region in regions(HEAPS) {
         let mut at = region.start + offset;
         loop {
             let hit = unsafe { interface_find(at, region.end.saturating_sub(7), first, second) };
             if hit <= 1 {
                 break;
             }
-            found(hit - offset, &region);
+            found(hit - offset);
             at = hit + 8;
         }
     }
+}
+
+pub fn objects(first: u64, second: u64, mut found: impl FnMut(u64)) {
+    each(0, first, second, |object| {
+        if read::<u64>(object + 8).is_some_and(|next| readable(next, 8)) {
+            found(object);
+        }
+    });
 }
 
 pub fn scan(window: usize, mut found: impl FnMut(u64, &[u8], usize)) {
