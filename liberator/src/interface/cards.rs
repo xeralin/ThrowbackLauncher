@@ -36,6 +36,7 @@ const SPECIALTIES: [&str; 4] = [
     "Operator Specialties",
 ];
 const TUTORIALS: [&str; 2] = ["TUTORIALS", "Tutorials"];
+const CAREER: [&str; 4] = ["REPLAYS", "MY RANK", "REPUTATION", "STATISTICS"];
 const TILE_SCALE: f32 = 1.7;
 const TILE_GAP: f32 = 24.0;
 const COLUMN_X: f32 = 1444.0;
@@ -229,6 +230,22 @@ pub fn training(root: Element) -> Option<()> {
         }
     }
     Some(())
+}
+
+pub fn career(root: Element) -> Option<()> {
+    let mut element = root;
+    loop {
+        let kids = element.kids()?;
+        let replays = *kids
+            .iter()
+            .find(|kid| kid.named(8, &CAREER[..1]).is_some())?;
+        for &kid in kids.iter().filter(|&&kid| kid != replays) {
+            if kid.named(8, &CAREER[1..]).is_some() {
+                kid.set_visible(false)?;
+            }
+        }
+        element = replays;
+    }
 }
 
 pub fn specialties(root: Element) -> Option<()> {

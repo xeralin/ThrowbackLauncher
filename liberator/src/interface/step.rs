@@ -118,6 +118,7 @@ impl State {
         }
         self.gear.wait(component, root);
         cards::training(root);
+        cards::career(root);
         let flash = context().build.flash.as_ref();
         if flash.is_none_or(|flash| !flash.home) {
             cards::specialties(root);
