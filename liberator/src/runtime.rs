@@ -326,8 +326,10 @@ static CAPS: [(&str, &str); 12] = [
     ("endMatch", "EndMatch"),
 ];
 
-static STATE_WRITES: &[(&str, &str, u64, i32, u8)] =
-    &[("Y1S0_8194013", "EndMatch", 0x5880AA8, 0x66C, 2)];
+static STATE_WRITES: &[(&str, &str, u64, i32, u8, u64)] = &[
+    ("Y1S0_8194013", "EndMatch", 0x5880AA8, 0x66C, 2, 0),
+    ("Y1S1_8519860", "EndMatch", 0x6443EF8, 0x66C, 2, 0xDB8),
+];
 
 static INIT_BYTES: &[(&str, u64, u8)] = &[("Y8S3_62486471", 0x7FCA406, 0)];
 
@@ -1923,6 +1925,7 @@ fn shadow_toggles(build: &str) -> &'static [(&'static str, u64, &'static [u8])] 
     }
 }
 
+const CUSTOM_GAME: u8 = 7;
 const MIN_PHASE_MS: u32 = 15000;
 
 fn plain_u32(v: u32) -> u32 {
@@ -7426,13 +7429,16 @@ impl Runner {
     }
 
     fn write_state(&self, feature: &str) -> bool {
-        let Some(&(_, _, global, off, value)) = STATE_WRITES
+        let Some(&(_, _, global, off, value, kind)) = STATE_WRITES
             .iter()
             .find(|(build, name, ..)| *build == self.build && *name == feature)
         else {
             return false;
         };
         let obj = self.eng.read_ptr(self.eng.at(global));
+        if kind != 0 && self.eng.read_u8(obj + kind) == CUSTOM_GAME {
+            return false;
+        }
         if obj != 0 {
             self.eng
                 .write_mem(obj.wrapping_add(off as i64 as u64), &[value]);
