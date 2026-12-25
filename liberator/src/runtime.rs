@@ -6898,6 +6898,7 @@ impl Runner {
         } else if self.classic_round_live() && !self.write_state("EndMatch") {
             self.write_chain("EndMatch", &[1]);
             self.write_chain("EndMatchTrigger", &[1]);
+            self.match_end = self.season >= SEASON_Y2S4;
         }
     }
 
@@ -6923,6 +6924,8 @@ impl Runner {
             gm != 0
                 && (6..=7).contains(&self.eng.read_u32(gm + timer.state))
                 && self.eng.read_u8(gm + timer.armed) != 0
+                && !(1..MIN_PHASE_MS / 1000 * timer.second)
+                    .contains(&self.eng.read_u32(gm + timer.length))
         })
     }
 
@@ -6969,6 +6972,10 @@ impl Runner {
 
     fn apply_match_end(&mut self) {
         let Some((game, round)) = self.round_profile() else {
+            if !self.classic_round_live() {
+                self.write_chain("EndMatch", &[0]);
+                self.match_end = false;
+            }
             return;
         };
         let gm = self.host_gm(game);
