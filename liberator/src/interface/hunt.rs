@@ -5,13 +5,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT;
 
 use super::builds::{Home, Hunt, LoneWolf, Register, Start, Unlock};
-use super::{at, context, in_image, mem, menu_since, play_page_since, ticks};
+use super::{at, context, flash, in_image, mem, ticks};
 
 const COUNT: u32 = 0x3FFF_FFFF;
 const SCAN_MS: u32 = 2000;
 const RETRY_MS: u32 = 8000;
-const MENU_MS: u32 = 6000;
-const PLAY_PAGE_MS: u32 = 1500;
 const LONE_WOLF: u64 = 5;
 const LOCAL_SESSION: u32 = 2;
 const OFFLINE: u32 = 0x80;
@@ -26,10 +24,9 @@ unsafe impl Sync for Results {}
 struct Params([u8; 0x40]);
 
 static COPIES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-static DONE: AtomicU32 = AtomicU32::new(0);
 static SCANNED: AtomicU32 = AtomicU32::new(0);
 static TRIED: AtomicU32 = AtomicU32::new(0);
-static STARTED: AtomicBool = AtomicBool::new(false);
+static SESSION: AtomicBool = AtomicBool::new(false);
 static RESULTS: Results = Results(UnsafeCell::new([[0; 0x80]; 8]));
 static RESULT: AtomicU32 = AtomicU32::new(0);
 
@@ -45,6 +42,10 @@ pub fn ready() -> bool {
     COPIES[0].load(Ordering::Relaxed) != 0
 }
 
+fn session() -> bool {
+    SESSION.load(Ordering::Relaxed) || hunt().is_some_and(|hunt| hunt.network.is_none())
+}
+
 pub fn mark(entry: u64) -> bool {
     let class = mem::read::<u64>(entry);
     let copy = COPIES[0].load(Ordering::Relaxed);
@@ -53,8 +54,8 @@ pub fn mark(entry: u64) -> bool {
     else {
         return false;
     };
-    if class != Some(copy) && mem::write(entry, copy) {
-        DONE.fetch_add(1, Ordering::Relaxed);
+    if class != Some(copy) {
+        mem::write(entry, copy);
     }
     children(entry, unlock);
     true
@@ -73,9 +74,7 @@ fn children(entry: u64, unlock: &Unlock) {
             continue;
         }
         if mem::read::<u64>(pointer) == Some(class) {
-            if mem::write(pointer, copy) {
-                DONE.fetch_add(1, Ordering::Relaxed);
-            }
+            mem::write(pointer, copy);
             continue;
         }
         for index in 0..8 {
@@ -85,8 +84,8 @@ fn children(entry: u64, unlock: &Unlock) {
             if !mem::readable(child, 8) {
                 break;
             }
-            if mem::read::<u64>(child) == Some(class) && mem::write(child, copy) {
-                DONE.fetch_add(1, Ordering::Relaxed);
+            if mem::read::<u64>(child) == Some(class) {
+                mem::write(child, copy);
             }
         }
     }
@@ -118,6 +117,9 @@ fn prepare(unlock: &Unlock) -> bool {
 }
 
 pub fn unlock() {
+    if !session() {
+        return;
+    }
     let now = ticks();
     if now.wrapping_sub(SCANNED.load(Ordering::Relaxed)) < SCAN_MS {
         return;
@@ -139,16 +141,15 @@ pub fn unlock() {
         }
     });
     for &entry in &entries[..found] {
-        if mem::read::<u64>(entry) == Some(class) && mem::write(entry, copy) {
-            DONE.fetch_add(1, Ordering::Relaxed);
+        if mem::read::<u64>(entry) == Some(class) {
+            mem::write(entry, copy);
         }
         children(entry, unlock);
     }
 }
 
 pub fn flows() -> Option<()> {
-    let flows = hunt()?.flows.as_ref()?;
-    menu_since()?;
+    let flows = hunt()?.flows.as_ref().filter(|_| session())?;
     let service = mem::read::<u64>(at(flows.service))?;
     let list = service + u64::from(flows.array);
     let array =
@@ -183,18 +184,9 @@ pub fn network() {
     let Some(network) = hunt().and_then(|hunt| hunt.network.as_ref()) else {
         return;
     };
-    let unlocked = DONE.load(Ordering::Relaxed) > 0;
-    if hunt().is_some_and(|hunt| hunt.unlock.is_some()) && !unlocked {
-        return;
-    }
-    if ticks().wrapping_sub(TRIED.load(Ordering::Relaxed)) < RETRY_MS {
-        return;
-    }
-    if !menu_since().is_some_and(|up| up >= MENU_MS) {
-        return;
-    }
-    let listed = matches!(network.home, Home::List(_));
-    if listed && !play_page_since().is_some_and(|built| built >= PLAY_PAGE_MS) {
+    let menu = flash::tiles() > 0;
+    let tried = TRIED.load(Ordering::Relaxed);
+    if !menu && (tried == 0 || session()) {
         return;
     }
     let done = mem::attempt(|| unsafe {
@@ -202,18 +194,22 @@ pub fn network() {
         else {
             return;
         };
-        let home = match network.home {
+        let present = match network.home {
             Home::Function(function) => {
                 let function: unsafe extern "system" fn(u64) -> u64 =
                     core::mem::transmute(at(function) as usize);
-                function(manager)
+                function(manager) != 0
             }
-            Home::List(offset) => sessions(manager + u64::from(offset)),
+            Home::List(offset) => mem::read::<u32>(manager + u64::from(offset) + 8)
+                .is_some_and(|count| count & 0xFFFF != 0),
         };
-        if listed && STARTED.load(Ordering::Relaxed) || home != 0 {
+        if present {
+            SESSION.store(true, Ordering::Relaxed);
             return;
         }
-        STARTED.store(true, Ordering::Relaxed);
+        if !menu || ticks().wrapping_sub(tried) < RETRY_MS {
+            return;
+        }
         TRIED.store(ticks(), Ordering::Relaxed);
         let mut params = Params([0; 0x40]);
         let params = params.0.as_mut_ptr();
@@ -258,23 +254,6 @@ pub fn network() {
     if !done {
         TRIED.store(ticks(), Ordering::Relaxed);
     }
-}
-
-fn sessions(list: u64) -> u64 {
-    let (Some(array), Some(count)) = (mem::read::<u64>(list), mem::read::<u32>(list + 8)) else {
-        return 0;
-    };
-    let mut home = 0;
-    for index in 0..u64::from((count & 0xFFFF).min(64)) {
-        let Some(session) = mem::read::<u64>(array + 8 * index) else {
-            break;
-        };
-        if session != 0 && mem::read::<u32>(session + 8) == Some(1) && mem::readable(session, 0x10)
-        {
-            home = session;
-        }
-    }
-    home
 }
 
 pub fn start(start: &Start, context: &mut CONTEXT) -> bool {

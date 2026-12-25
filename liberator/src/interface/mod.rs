@@ -45,7 +45,6 @@ pub(crate) struct Context {
 
 static CONTEXT: OnceLock<Context> = OnceLock::new();
 static MENU_UP: AtomicU32 = AtomicU32::new(0);
-static PLAY_PAGE: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn context() -> &'static Context {
     CONTEXT.get().unwrap()
@@ -72,23 +71,11 @@ pub(crate) fn menu_up() {
     let _ = MENU_UP.compare_exchange(0, ticks().max(1), Ordering::Relaxed, Ordering::Relaxed);
 }
 
-pub(crate) fn play_page() {
-    let _ = PLAY_PAGE.compare_exchange(0, ticks().max(1), Ordering::Relaxed, Ordering::Relaxed);
-}
-
-fn since(mark: &AtomicU32) -> Option<u32> {
-    match mark.load(Ordering::Relaxed) {
+pub(crate) fn menu_since() -> Option<u32> {
+    match MENU_UP.load(Ordering::Relaxed) {
         0 => None,
         marked => Some(ticks().wrapping_sub(marked)),
     }
-}
-
-pub(crate) fn menu_since() -> Option<u32> {
-    since(&MENU_UP)
-}
-
-pub(crate) fn play_page_since() -> Option<u32> {
-    since(&PLAY_PAGE)
 }
 
 pub(crate) fn quiet(work: impl FnOnce()) {
@@ -242,9 +229,9 @@ pub(crate) fn patched(patch: &Patch) -> bool {
 }
 
 fn housekeep() {
+    hunt::network();
     hunt::unlock();
     hunt::flows();
-    hunt::network();
     tree::apply(false);
 }
 
@@ -255,14 +242,10 @@ fn watch_pages(build: &'static Build) {
         spawn(flash::walk);
     }
     loop {
-        for round in 0..5 {
-            unsafe { Sleep(100) };
-            if round == 0 {
-                housekeep();
-            }
-            if let Some(accent) = context().accent {
-                color::late(accent);
-            }
+        unsafe { Sleep(100) };
+        housekeep();
+        if let Some(accent) = context().accent {
+            color::late(accent);
         }
     }
 }
