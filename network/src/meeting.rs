@@ -6,7 +6,7 @@ use ring::aead::{Aad, CHACHA20_POLY1305, LessSafeKey, Nonce, UnboundKey};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
 use crate::core::{JOIN_PATIENCE, refusal, refusal_code};
-use crate::dht::{Dht, Done, Item};
+use crate::dht::{Dht, Done, ENOUGH, Item};
 use crate::invite::{Secret, invite};
 use crate::key::{self, Bytes, Key, Signature};
 use crate::pack::{self, take};
@@ -403,10 +403,9 @@ impl Meeting {
         if !self.warm {
             let due = self
                 .warming
-                .is_none_or(|(at, ..)| now.duration_since(at) >= RETRY);
-            if due {
-                let target = key::derive::<32>(&self.noise, WARM);
-                self.dht.get(target, now);
+                .is_none_or(|(at, ..)| now.duration_since(at) >= CHECK);
+            let target = key::derive::<32>(&self.noise, WARM);
+            if due && self.dht.follow(target, None, now) {
                 self.warming = Some((now, target, self.dht.answers()));
             }
             return;
@@ -596,7 +595,7 @@ impl Meeting {
                     return None;
                 }
                 if let Some(reply) = self.replies.iter_mut().find(|reply| reply.item.key == key) {
-                    reply.failed = stored == 0;
+                    reply.failed = stored < ENOUGH;
                     return None;
                 }
                 let ahead = ahead.filter(|seq| *seq <= unix().saturating_add(SKEW));
@@ -612,7 +611,7 @@ impl Meeting {
                 if let Some(seq) = ahead {
                     *held = (*held).max(seq);
                 }
-                *failed = ahead.is_some() || stored == 0;
+                *failed = ahead.is_some() || stored < ENOUGH;
                 None
             }
         }
@@ -747,8 +746,14 @@ mod tests {
         let record = meeting.partners[0].mine.record;
         assert_eq!(meeting.settle(Done::Got(lookup, None)), None);
         assert!(!meeting.warm);
-        meeting.steer(&listed, addresses(), &[], None, now + RETRY / 2);
-        assert_eq!(meeting.warming.map(|(at, ..)| at), Some(now));
+        let begun = |meeting: &Meeting| meeting.warming.map(|(at, ..)| at);
+        meeting.steer(&listed, addresses(), &[], None, now + CHECK);
+        assert_eq!(begun(&meeting), Some(now));
+        meeting.dht.forget(&lookup);
+        meeting.steer(&listed, addresses(), &[], None, now + CHECK / 2);
+        assert_eq!(begun(&meeting), Some(now));
+        meeting.steer(&listed, addresses(), &[], None, now + CHECK);
+        assert_eq!(begun(&meeting), Some(now + CHECK));
         let node = SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 2), 6881);
         meeting.dht.heard_from(node, [9; 20]);
         assert_eq!(meeting.settle(Done::Put(record, 8, None)), None);
@@ -782,7 +787,7 @@ mod tests {
         let current = meeting.addresses.clone();
         let record = meeting.partners[0].mine.record;
         let last = meeting.partners[0].published.unwrap();
-        assert_eq!(meeting.settle(Done::Put(record, 0, None)), None);
+        assert_eq!(meeting.settle(Done::Put(record, ENOUGH - 1, None)), None);
         meeting.steer(
             &listed,
             current.clone(),
@@ -793,6 +798,9 @@ mod tests {
         assert_eq!(meeting.partners[0].published, Some(last));
         now = last + SPACING;
         meeting.steer(&listed, current.clone(), &[], None, now);
+        assert_eq!(meeting.partners[0].published, Some(now));
+        assert_eq!(meeting.settle(Done::Put(record, ENOUGH, None)), None);
+        meeting.steer(&listed, current.clone(), &[], None, now + SPACING);
         assert_eq!(meeting.partners[0].published, Some(now));
         let far = unix() + 2 * SKEW;
         assert_eq!(meeting.settle(Done::Put(record, 3, Some(far))), None);
@@ -1080,7 +1088,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_that_stored_nowhere_is_put_again_until_its_request_ends() {
+    fn a_reply_that_too_few_nodes_stored_is_put_again_until_its_request_ends() {
         let own = identity();
         let mut host = Meeting::new(own.tunnel_secret(), own.key(), [1; 20], [2; 32]);
         let first = Instant::now();
@@ -1099,13 +1107,13 @@ mod tests {
                 .map(|reply| reply.published)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(host.settle(Done::Put(lost, 0, None)), None);
-        assert_eq!(host.settle(Done::Put(kept, 8, None)), None);
+        assert_eq!(host.settle(Done::Put(lost, ENOUGH - 1, None)), None);
+        assert_eq!(host.settle(Done::Put(kept, ENOUGH, None)), None);
         host.steer(&[], addresses(), &[], None, now + SPACING / 2);
         assert_eq!(published(&host), [now, now]);
         host.steer(&[], addresses(), &[], None, now + SPACING);
         assert_eq!(published(&host), [now + SPACING, now]);
-        assert_eq!(host.settle(Done::Put(lost, 0, None)), None);
+        assert_eq!(host.settle(Done::Put(lost, ENOUGH - 1, None)), None);
         host.steer(&[], addresses(), &[], None, first + JOIN_PATIENCE);
         assert_eq!(published(&host), [now]);
         host.steer(&[], addresses(), &[], None, now + JOIN_PATIENCE);
@@ -1176,7 +1184,7 @@ mod tests {
         let key = post.host.record;
         let first = now;
         now += SPACING / 2;
-        assert_eq!(host.settle(Done::Put(key, 0, None)), None);
+        assert_eq!(host.settle(Done::Put(key, ENOUGH - 1, None)), None);
         host.steer(&[], addresses(), &[TOKEN], None, now);
         assert_eq!(published(&host), Some(first));
         now = first + SPACING;

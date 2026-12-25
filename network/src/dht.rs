@@ -15,6 +15,7 @@ pub const BOOTSTRAP: [&str; 3] = [
 const ALPHA: usize = 8;
 const FLIGHT: usize = ALPHA * NETWORK_LIMIT;
 const CLOSEST: usize = 8;
+pub const ENOUGH: usize = CLOSEST / 2;
 const CANDIDATES: usize = 128;
 const KNOWN: usize = 32;
 const NEAREST: usize = 2 * NETWORKS * NETWORK_LIMIT;
@@ -404,11 +405,13 @@ impl Dht {
         self.follow(key, None, now);
     }
 
-    pub fn follow(&mut self, key: [u8; 32], told: Option<i64>, now: Instant) {
+    pub fn follow(&mut self, key: [u8; 32], told: Option<i64>, now: Instant) -> bool {
         let running = |query: &Query| query.key == key && query.store.is_none();
-        if !self.queries.iter().any(running) {
+        let begins = !self.queries.iter().any(running);
+        if begins {
             self.start(key, None, told, now);
         }
+        begins
     }
 
     pub fn forget(&mut self, key: &[u8; 32]) {
@@ -683,7 +686,7 @@ impl Dht {
                 false => Some(now),
             };
             self.nearest.retain(|(held, ..)| *held != key);
-            if let Some(at) = since.filter(|_| !nodes.is_empty()) {
+            if let Some(at) = since.filter(|_| nodes.len() >= ENOUGH) {
                 self.nearest.insert(0, (key, at, nodes));
             }
             self.nearest.truncate(NEAREST);
@@ -1753,6 +1756,29 @@ pub mod tests {
         dht.get(key, now);
         swarm.run(&mut dht, &mut now);
         assert_eq!(held(&dht), nodes);
+    }
+
+    #[test]
+    fn a_lookup_that_hardly_any_node_answered_is_not_remembered() {
+        let item = signed(5, 42, b"addresses");
+        let target = target(&item.key);
+        for (answering, stored) in [(1, CLOSEST), (ENOUGH - 1, CLOSEST), (ENOUGH, ENOUGH)] {
+            let mut swarm = Swarm::new(40);
+            swarm
+                .nodes
+                .sort_by_key(|node| distance(&Some(node.id), &target));
+            let silent = swarm.nodes[answering..].iter();
+            swarm.mute = silent.map(|node| node.address).collect();
+            let mut now = Instant::now();
+            let mut dht = Dht::new([7; 20], [7; 32]);
+            dht.boot(vec![swarm.nodes[0].address]);
+            dht.get(item.key, now);
+            swarm.run(&mut dht, &mut now);
+            swarm.mute.clear();
+            dht.put(item.clone(), now);
+            let done = swarm.run(&mut dht, &mut now);
+            assert_eq!(done, [Done::Put(item.key, stored, None)], "{answering}");
+        }
     }
 
     #[test]
