@@ -906,6 +906,10 @@ pub mod tests {
                     }
                 }
                 let stored = &mut self.nodes[index].stored;
+                let newer = |held: &Item| held.key == item.key && held.seq > item.seq;
+                if stored.iter().any(newer) {
+                    return Some(outdated(&transaction));
+                }
                 stored.retain(|held| held.key != item.key);
                 stored.push(item);
             }
@@ -1221,6 +1225,13 @@ pub mod tests {
         out.extend_from_slice(b"e1:t");
         string(&mut out, transaction);
         out.extend_from_slice(b"1:y1:re");
+        out
+    }
+
+    fn outdated(transaction: &[u8]) -> Vec<u8> {
+        let mut out = b"d1:eli302e8:outdatede1:t".to_vec();
+        string(&mut out, transaction);
+        out.extend_from_slice(b"1:y1:ee");
         out
     }
 

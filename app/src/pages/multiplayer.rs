@@ -1,9 +1,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use backend::multiplayer::{
-    CODE_LIMIT, Hosted, Key, Link, NETWORKS, Network, Player, Request, View,
-};
+use backend::multiplayer::{CODE_LIMIT, Key, Link, NETWORKS, Network, Player, Request, View};
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Deferred, Div, Entity, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful,
@@ -83,6 +81,10 @@ fn columns(viewport: f32) -> u16 {
     } else {
         1
     }
+}
+
+fn lock_glyph(locked: bool) -> &'static [u8] {
+    if locked { LOCK } else { UNLOCK }
 }
 
 fn tag(key: &Key) -> String {
@@ -310,23 +312,28 @@ impl MultiplayerPage {
         for network in &view.networks {
             let (key, on, locked) = (network.key, network.on, network.locked);
             let (online, crowded) = (view.online && on, network.players.len() > 1);
-            let (code, tools, act) = match &network.hosted {
-                Some(hosted) => {
-                    let code = code_text(&hosted.code).when(!online, |text| text.opacity(0.4));
-                    let [renew, copy] = self.code_buttons(key, &hosted.code, online, window, cx);
-                    let lock = self.lock_button(key, locked, window, cx);
-                    let lock = lock.when(!on || !crowded, disable);
-                    let tools = [renew, copy, lock].map(|button| tool().child(button));
-                    let act = self.delete_button(key, crowded, window, cx);
-                    (Some(code), Vec::from(tools), act)
-                }
-                None => {
-                    let glyph = if locked { LOCK } else { UNLOCK };
-                    let lock = icon(glyph, 16.).text_color(TEXT_MUTED.solid()).opacity(0.4);
-                    let act = self.leave_button(key, window, cx);
-                    (None, vec![tool().child(lock)], act)
-                }
-            };
+            let mut tools: Vec<AnyElement> = Vec::new();
+            if network.own {
+                let renew = self.renew_button(key, online, window, cx);
+                tools.push(renew.into_any_element());
+            }
+            if let Some(code) = &network.code {
+                let copy = self.copy_button(key, code, online, window, cx);
+                tools.push(copy.into_any_element());
+            }
+            if network.own {
+                let lock = self.lock_button(key, locked, window, cx);
+                let lock = lock.when(!on || !crowded, disable);
+                let delete = self.delete_button(key, crowded, window, cx);
+                tools.extend([lock, delete].map(IntoElement::into_any_element));
+            } else {
+                let lock = icon(lock_glyph(locked), 16.).text_color(TEXT_MUTED.solid());
+                let leave = self.leave_button(key, window, cx);
+                tools.push(lock.opacity(0.4).into_any_element());
+                tools.push(leave.into_any_element());
+            }
+            let code = network.code.as_deref().map(code_text);
+            let code = code.map(|code| code.when(!online, |text| text.opacity(0.4)));
             let launcher = self.launcher.clone();
             let toggle = switch(
                 SharedString::from(format!("multiplayer-switch-{key}")),
@@ -341,12 +348,10 @@ impl MultiplayerPage {
             let head = div()
                 .flex()
                 .child(table_cell(0).flex_1().children(code))
-                .children(tools)
-                .child(tool().child(act))
+                .children(tools.into_iter().map(|button| tool().child(button)))
                 .child(last().child(toggle));
             let players = self.players(network, online, window, cx);
-            let requests = network.hosted.as_ref();
-            let requests = requests.and_then(|hosted| self.requests(key, hosted, window, cx));
+            let requests = self.requests(network, window, cx);
             cards.push(panel().child(head).child(players).children(requests));
         }
         if let Some(code) = &view.joining {
@@ -368,34 +373,34 @@ impl MultiplayerPage {
         cards
     }
 
-    fn code_buttons(
+    fn copy_button(
         &self,
         key: Key,
         code: &str,
         online: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Stateful<Div>; 2] {
+    ) -> Stateful<Div> {
         let copied = code.to_owned();
         let copy = move |_: &mut Window, cx: &mut App| {
             cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
             true
         };
-        let copy = copy_button(
-            SharedString::from(format!("multiplayer-copy-{key}")),
-            copy,
-            window,
-            cx,
-        );
+        let id = SharedString::from(format!("multiplayer-copy-{key}"));
+        copy_button(id, copy, window, cx).when(!online, disable)
+    }
+
+    fn renew_button(
+        &self,
+        key: Key,
+        online: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let serial = self.renewed.get(&key).copied().unwrap_or_default();
-        let renew = refresh_button(format!("multiplayer-renew-{key}"), serial, window, cx);
-        match online {
-            true => [
-                renew.on_click(cx.listener(move |page, _, _, cx| page.renew(key, cx))),
-                copy,
-            ],
-            false => [disable(renew), disable(copy)],
-        }
+        refresh_button(format!("multiplayer-renew-{key}"), serial, window, cx)
+            .on_click(cx.listener(move |page, _, _, cx| page.renew(key, cx)))
+            .when(!online, disable)
     }
 
     fn lock_button(
@@ -405,9 +410,8 @@ impl MultiplayerPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let glyph = if locked { LOCK } else { UNLOCK };
         let id = SharedString::from(format!("multiplayer-lock-{key}"));
-        icon_button(id, glyph, window, cx)
+        icon_button(id, lock_glyph(locked), window, cx)
             .on_click(cx.listener(move |page, _, _, cx| page.act(Request::Lock(key, !locked), cx)))
     }
 
@@ -480,7 +484,7 @@ impl MultiplayerPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (key, owning, on) = (network.key, network.hosted.is_some(), network.on);
+        let (key, own, on) = (network.key, network.own, network.on);
         let mut list = chips();
         for player in listed(network) {
             let globe = globe(standing(player.link, online));
@@ -492,7 +496,7 @@ impl MultiplayerPage {
                 .child(globe)
                 .child(name);
             let mut entry = chip(label).when(!on, |entry| entry.opacity(0.4));
-            if owning && player.link.is_some() {
+            if own && player.link.is_some() {
                 let removed = player.identity;
                 let id = format!("multiplayer-remove-{key}-{removed}");
                 let request = Request::Remove(key, removed);
@@ -506,16 +510,18 @@ impl MultiplayerPage {
 
     fn requests(
         &self,
-        network: Key,
-        hosted: &Hosted,
+        network: &Network,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
-        if hosted.applicants.is_empty() && hosted.accepted.is_empty() {
+        if network.applicants.is_empty() && network.accepted.is_empty() {
             return None;
         }
-        let waiting = hosted.applicants.iter().map(|applicant| (applicant, false));
-        let coming = hosted.accepted.iter().map(|applicant| (applicant, true));
+        let waiting = network
+            .applicants
+            .iter()
+            .map(|applicant| (applicant, false));
+        let coming = network.accepted.iter().map(|applicant| (applicant, true));
         let mut list = chips();
         for (applicant, accepted) in waiting.chain(coming) {
             let identity = applicant.identity;
@@ -523,8 +529,8 @@ impl MultiplayerPage {
             let entry = match accepted {
                 true => entry.child(chip_cell(2. * CHIP).child(ring(16., window, cx))),
                 false => {
-                    let check = self.answer(network, identity, true, window, cx);
-                    let cross = self.answer(network, identity, false, window, cx);
+                    let check = self.answer(network.key, identity, true, window, cx);
+                    let cross = self.answer(network.key, identity, false, window, cx);
                     entry.child(check).child(cross.rounded_r(px(5.)))
                 }
             };
@@ -673,10 +679,13 @@ mod tests {
     fn network(fill: &str, players: Vec<Player>) -> Network {
         Network {
             key: key(fill),
+            own: false,
+            code: None,
             locked: false,
             on: true,
             players,
-            hosted: None,
+            applicants: Vec::new(),
+            accepted: Vec::new(),
         }
     }
 
@@ -918,6 +927,22 @@ mod tests {
             click_at(cx, at(COPY_AT, FIRST));
             let copied = cx.read_from_clipboard().and_then(|item| item.text());
             assert_eq!(copied.as_deref(), Some("FSUMynaVQhGkVh"));
+        }
+
+        #[gpui::test]
+        fn every_player_copies_the_code_of_a_joined_network(cx: &mut gpui::TestAppContext) {
+            let (_, cx, _dir) = staged(cx, "joined=1");
+            click_at(cx, at(COPY_AT, FIRST));
+            assert_eq!(cx.read_from_clipboard(), None);
+            restage(cx, "joined=1,codes=1,offline=1");
+            click_at(cx, at(COPY_AT, FIRST));
+            assert_eq!(cx.read_from_clipboard(), None);
+            restage(cx, "joined=1,codes=1");
+            click_at(cx, at(COPY_AT, FIRST));
+            let copied = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(copied.as_deref(), Some("3n8M2k7qWzKp5d"));
+            click_at(cx, at(ACT_AT, FIRST));
+            assert_eq!(sent(cx), [Request::Leave(network_key(101))]);
         }
 
         #[gpui::test]

@@ -2,6 +2,7 @@ pub mod adapter;
 mod book;
 mod core;
 mod dht;
+mod door;
 mod filter;
 mod invite;
 mod key;
@@ -27,6 +28,7 @@ use crate::book::Book;
 pub use crate::core::{Applicant, Link};
 use crate::core::{Core, Event, Wire, token};
 pub use crate::dht::BOOTSTRAP;
+use crate::door::Door;
 pub use crate::filter::DISCOVERY;
 pub use crate::invite::CODE_LIMIT;
 pub use crate::key::Key;
@@ -77,15 +79,11 @@ impl Routes {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Network {
     pub key: Key,
+    pub own: bool,
+    pub code: Option<String>,
     pub locked: bool,
     pub on: bool,
     pub players: Vec<Player>,
-    pub hosted: Option<Hosted>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Hosted {
-    pub code: String,
     pub applicants: Vec<Applicant>,
     pub accepted: Vec<Applicant>,
 }
@@ -300,19 +298,9 @@ fn local() -> Option<Ipv4Addr> {
     }
 }
 
-fn listing(roster: &Roster, players: Vec<Player>, hosted: Option<Hosted>, on: bool) -> Network {
-    Network {
-        key: roster.network(),
-        locked: roster.locked(),
-        on,
-        players,
-        hosted,
-    }
-}
-
 fn arrange(networks: &mut [Network], order: &[Roster]) {
     let place = |key: &Key| order.iter().position(|roster| roster.network() == *key);
-    networks.sort_by_key(|network| (network.hosted.is_none(), place(&network.key)));
+    networks.sort_by_key(|network| (!network.own, place(&network.key)));
 }
 
 pub fn stored(file: PathBuf, name: &str) -> Vec<Network> {
@@ -323,12 +311,10 @@ pub fn stored(file: PathBuf, name: &str) -> Vec<Network> {
     let network = |roster: &Roster| {
         let key = roster.network();
         let chain = book.chains().iter().find(|(held, _)| *held == key);
-        let code = chain.map(|(_, chain)| invite::code(&invite::invite(&token(chain, &own), &own)));
-        let hosted = hosted.iter().any(|held| held.key() == key).then(|| Hosted {
-            code: code.unwrap_or_default(),
-            applicants: Vec::new(),
-            accepted: Vec::new(),
-        });
+        let chain = chain.map(|(_, chain)| invite::invite(&token(chain, &own), &own));
+        let door = book.doors().iter().find(|(held, _)| *held == key);
+        let door = door.and_then(|(_, door)| Door::unlock(door, &roster.host()));
+        let secret = chain.or(door.map(|(_, door)| door.invite));
         let player = |player: &players::Player| Player {
             identity: player.key,
             name: match player.key == own {
@@ -337,8 +323,16 @@ pub fn stored(file: PathBuf, name: &str) -> Vec<Network> {
             },
             link: (player.key != own).then_some(Link::Offline),
         };
-        let players = roster.players().iter().map(player).collect();
-        listing(roster, players, hosted, !book.off().contains(&key))
+        Network {
+            key,
+            own: hosted.iter().any(|held| held.key() == key),
+            code: secret.as_ref().map(invite::code),
+            locked: roster.locked(),
+            on: !book.off().contains(&key),
+            players: roster.players().iter().map(player).collect(),
+            applicants: Vec::new(),
+            accepted: Vec::new(),
+        }
     };
     let mut networks: Vec<Network> = book.networks().iter().map(network).collect();
     arrange(&mut networks, book.networks());
@@ -373,7 +367,7 @@ impl Engine {
         addresses
     }
 
-    fn meet(&mut self, socket: &UdpSocket, now: Instant) {
+    fn meet(&mut self, now: Instant, io: &mut Io<'_>) {
         let (core, own) = (&self.core, self.core.key());
         let up =
             |player: &players::Player| matches!(core.link(player), Link::Direct | Link::Relayed);
@@ -387,20 +381,20 @@ impl Engine {
             .map(|player| (player.key, up(player)))
             .collect();
         let addresses = self.reach();
-        let (tokens, joining) = (self.core.tokens(), self.core.joining_with());
+        let (entrances, caller) = (self.core.entrances(now), self.core.caller());
         self.meeting
-            .steer(&players, addresses, &tokens, joining, now);
-        self.pump(socket, now);
+            .steer(&players, addresses, &entrances, caller, now);
+        self.pump(now, io);
     }
 
-    fn pump(&mut self, socket: &UdpSocket, now: Instant) {
+    fn pump(&mut self, now: Instant, io: &mut Io<'_>) {
         let found = self.meeting.tick(now, &mut |to, datagram| {
-            let _ = socket.send_to(datagram, to);
+            let _ = io.v4.send_to(datagram, to);
         });
         for found in found {
             match found {
                 Found::Partner(player, addresses) => self.core.locate(&player, &addresses, now),
-                Found::Joiner(token, letter) => self.core.ask(&token, letter, now),
+                Found::Joiner(network, letter) => self.core.letter(&network, *letter, now, io),
                 Found::Accepted(guest, addresses) => self.core.approach(guest, &addresses),
                 Found::Refused(guest, refusal) => self.core.refused(guest, refusal),
             }
@@ -415,13 +409,17 @@ impl Engine {
         };
         let network = |roster: &Roster, on: bool| {
             let key = roster.network();
-            let hosted = self.core.invite(&key).map(|invite| Hosted {
-                code: invite::code(invite),
+            let door = self.core.door(&key);
+            Network {
+                key,
+                own: self.core.mine(&key),
+                code: door.map(|door| invite::code(&door.invite)),
+                locked: roster.locked(),
+                on,
+                players: self.core.players(&key).into_iter().map(player).collect(),
                 applicants: self.core.applicants(&key),
                 accepted: self.core.accepted(&key),
-            });
-            let players = self.core.players(&key).into_iter().map(player).collect();
-            listing(roster, players, hosted, on)
+            }
         };
         let active = self
             .core
@@ -437,10 +435,7 @@ impl Engine {
         arrange(&mut networks, self.book.networks());
         View {
             online: !self.reach().is_empty(),
-            joining: self
-                .core
-                .joining_with()
-                .map(|(secret, ..)| invite::code(secret)),
+            joining: self.core.entered().map(invite::code),
             networks,
         }
     }
@@ -491,10 +486,15 @@ impl Shared {
                     engine.book.forget(network);
                     (self.notify)(Update::Removed);
                 }
-                Event::Reply(guest, verdict) => engine.meeting.reply(*guest, *verdict, now),
-                Event::Chain(network) => {
+                Event::Reply(guest, door, verdict) => {
+                    engine.meeting.reply(*guest, *door, *verdict, now);
+                }
+                Event::Door(network) => {
                     if let Some(chain) = engine.core.chain(network) {
                         engine.book.chain(*network, chain);
+                    }
+                    if let Some(door) = engine.core.door_bytes(network) {
+                        engine.book.door(*network, door);
                     }
                 }
             }
@@ -519,10 +519,11 @@ impl Shared {
             let datagram = &datagram[..length];
             match from {
                 SocketAddr::V4(from) if datagram.first() == Some(&b'd') => {
-                    let (mut engine, now) = (self.engine(), Instant::now());
-                    if engine.meeting.dht.datagram(from, datagram, now) {
-                        engine.pump(&self.v4, now);
-                    }
+                    self.drive(false, |engine, now, io| {
+                        if engine.meeting.dht.datagram(from, datagram, now) {
+                            engine.pump(now, io);
+                        }
+                    });
                 }
                 _ => self.drive(false, |engine, now, io| {
                     engine.core.datagram(from, datagram, now, io);
@@ -547,7 +548,7 @@ impl Shared {
                 }
                 engine.ticks += 1;
                 engine.core.tick(now, io);
-                engine.meet(io.v4, now);
+                engine.meet(now, io);
             });
             self.save();
             thread::park_timeout(TICK);
@@ -588,6 +589,7 @@ impl Client {
             identity,
             hosted,
             book.chains(),
+            book.doors(),
             &config.name,
             book.networks().to_vec(),
             book.off(),
@@ -694,7 +696,7 @@ impl Client {
 
     pub fn renew(&self, network: &Key) {
         self.shared
-            .drive(true, |engine, _, _| engine.core.renew(network));
+            .drive(true, |engine, now, io| engine.core.renew(network, now, io));
     }
 
     pub fn remove(&self, network: &Key, player: &Key) {
@@ -716,7 +718,7 @@ impl Client {
 
     pub fn create(&self) {
         self.shared.drive(true, |engine, now, io| {
-            let held = engine.core.held() + usize::from(engine.core.joining());
+            let held = engine.core.held() + usize::from(engine.core.entered().is_some());
             let founded = (held < NETWORKS).then(founding).flatten();
             let Some((seed, network)) = founded else {
                 return;
@@ -947,12 +949,13 @@ mod tests {
 
         fn network(&self) -> Key {
             let view = self.client.view();
-            let mut own = view.networks.iter().filter(|held| held.hosted.is_some());
+            let mut own = view.networks.iter().filter(|held| held.own);
             own.next().unwrap().key
         }
 
         fn secret(&self, network: &Key) -> invite::Secret {
-            *self.client.shared.engine().core.invite(network).unwrap()
+            let engine = self.client.shared.engine();
+            engine.core.door(network).unwrap().invite
         }
 
         fn invite(&self) -> String {
@@ -961,8 +964,7 @@ mod tests {
 
         fn applicants(&self, network: &Key) -> Vec<Key> {
             let view = self.client.view();
-            let hosted = held(&view, *network).and_then(|held| held.hosted.as_ref());
-            let applicants = hosted.map(|hosted| hosted.applicants.iter());
+            let applicants = held(&view, *network).map(|held| held.applicants.iter());
             let applicants = applicants.into_iter().flatten();
             applicants.map(|applicant| applicant.identity).collect()
         }
@@ -1037,7 +1039,7 @@ mod tests {
         assert_eq!(names(&hosted, network), ["Guest", "Host"]);
         assert_eq!(names(&joined, network), ["Guest", "Host"]);
         assert_eq!(keys(&joined), [network]);
-        assert!(joined.networks[0].hosted.is_none());
+        assert!(hosted.networks[0].own && !joined.networks[0].own);
         let (hosted_at, joined_at) = (host.client.address(), guest.client.address());
         assert_ne!(hosted_at, joined_at);
         let first = host.client.identity();
@@ -1127,7 +1129,7 @@ mod tests {
         let host = start(&folder, "Host");
         let view = host.client.view();
         assert_eq!(keys(&view), [beta]);
-        assert!(view.networks[0].hosted.is_some());
+        assert!(view.networks[0].own);
         host.client.delete(&beta);
         host.client.close();
         let host = start(&folder, "Host");
@@ -1171,9 +1173,8 @@ mod tests {
         assert_eq!(shown(&view), before);
         assert_eq!(names(&view, one), ["First", "Host"]);
         assert_eq!(names(&view, two), ["Host", "Second"]);
-        let hosted = view.networks.iter().map(|held| held.hosted.as_ref());
-        let codes: Vec<String> = hosted.map(|hosted| hosted.unwrap().code.clone()).collect();
-        assert_ne!(codes[0], codes[1]);
+        let codes: Vec<&Option<String>> = view.networks.iter().map(|held| &held.code).collect();
+        assert!(codes[0].is_some() && codes[1].is_some() && codes[0] != codes[1]);
         for instance in [host, first, second] {
             instance.close();
         }
@@ -1264,7 +1265,8 @@ mod tests {
         let [held] = shown.as_slice() else {
             panic!("the guest keeps one network");
         };
-        assert!(held.key == network && !held.on && held.hosted.is_none());
+        assert!(held.key == network && !held.on && !held.own);
+        assert_eq!(held.code.as_ref(), Some(&code));
         let links: Vec<Option<Link>> = held.players.iter().map(|player| player.link).collect();
         assert_eq!(links, [Some(Link::Offline), None]);
         let guest = start(&folder, "Guest");
@@ -1277,8 +1279,8 @@ mod tests {
         let folder = host.folder.clone();
         host.client.close();
         let shown = super::stored(folder.join("multiplayer.toml"), "Host");
-        let hosted = shown[0].hosted.as_ref().map(|hosted| hosted.code.as_str());
-        assert!(shown[0].on && hosted == Some(code.as_str()));
+        assert!(shown[0].on && shown[0].own);
+        assert_eq!(shown[0].code.as_ref(), Some(&code));
         assert!(super::readable(&code) && !super::readable("nonsense"));
         fs::remove_dir_all(folder).unwrap();
         guest.close();
@@ -1547,5 +1549,46 @@ mod tests {
         let second = start(&folder, "Host");
         assert_eq!(second.port(), held);
         second.close();
+    }
+
+    #[test]
+    fn every_player_shows_the_code_and_only_the_host_the_request_of_a_newcomer() {
+        let (host, first, second) = trio("code");
+        let newcomer = instance("code", "Third");
+        let (network, code) = (host.network(), host.invite());
+        let shown = |instance: &Instance| {
+            let view = instance.client.view();
+            held(&view, network).and_then(|held| held.code.clone())
+        };
+        for player in [&host, &first, &second] {
+            assert_eq!(shown(player).as_ref(), Some(&code));
+        }
+        newcomer.asks(&host);
+        let identity = newcomer.client.identity();
+        first.client.decide(&network, &identity, true);
+        for player in [&first, &second] {
+            assert!(player.applicants(&network).is_empty());
+        }
+        assert!(newcomer.client.view().joining.is_some());
+        host.client.decide(&network, &identity, true);
+        wait("the newcomer to meet everyone", || {
+            let view = newcomer.client.view();
+            direct(&view, network) && names(&view, network).len() == 4
+        });
+        assert_eq!(shown(&newcomer).as_ref(), Some(&code));
+        for player in [&host, &first, &second] {
+            wait("everyone to list the newcomer", || {
+                names(&player.client.view(), network).len() == 4
+            });
+        }
+        host.client.renew(&network);
+        let renewed = host.invite();
+        assert_ne!(renewed, code);
+        for player in [&first, &second, &newcomer] {
+            wait("the new code", || shown(player).as_ref() == Some(&renewed));
+        }
+        for instance in [host, first, second, newcomer] {
+            instance.close();
+        }
     }
 }

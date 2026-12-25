@@ -46,8 +46,7 @@ fn badge(page: Page, cx: &App) -> usize {
         Page::Updates => launcher.update.pending().len(),
         Page::Multiplayer => {
             let networks = launcher.multiplayer.view().networks.iter();
-            let hosted = networks.filter_map(|network| network.hosted.as_ref());
-            hosted.map(|hosted| hosted.applicants.len()).sum()
+            networks.map(|network| network.applicants.len()).sum()
         }
         _ => 0,
     }

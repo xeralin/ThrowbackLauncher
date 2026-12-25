@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-pub use network::{Applicant, CODE_LIMIT, Hosted, Key, Link, NETWORKS, Network, Player, View};
+pub use network::{Applicant, CODE_LIMIT, Key, Link, NETWORKS, Network, Player, View};
 use network::{Client, Config, Fault, Refusal};
 
 pub use self::device::unprompted;

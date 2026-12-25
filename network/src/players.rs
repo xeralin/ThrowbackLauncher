@@ -40,6 +40,7 @@ pub struct Roster {
     network: Key,
     locked: bool,
     players: Vec<Player>,
+    signed: usize,
     gone: Vec<Mark>,
     bytes: Vec<u8>,
 }
@@ -101,14 +102,33 @@ fn read(rest: &mut &[u8]) -> Option<String> {
     String::from_utf8(text.to_vec()).ok()
 }
 
+fn enter(bytes: &mut Vec<u8>, players: &[Player]) {
+    for player in players {
+        bytes.extend_from_slice(&player.key.0);
+        write(bytes, &player.name);
+    }
+}
+
+fn entry(rest: &mut &[u8]) -> Option<(Key, String)> {
+    Some((Bytes(take(rest)?), read(rest)?))
+}
+
+fn player(key: Key, name: String) -> Option<Player> {
+    Some(Player {
+        key,
+        public: key::tunnel(&key)?,
+        name,
+        address: home(&key),
+    })
+}
+
+fn collide(first: &Player, second: &Player) -> bool {
+    first.public == second.public || first.address == second.address
+}
+
 fn sound(players: &[Player], gone: &[Mark]) -> bool {
     let distinct = |(index, player): (usize, &Player)| {
-        let twin = |other: &Player| {
-            other.key == player.key
-                || other.public == player.public
-                || other.address == player.address
-        };
-        !players[..index].iter().any(twin)
+        !players[..index].iter().any(|other| collide(other, player))
     };
     !players.is_empty()
         && players.len() + gone.len() <= NETWORK_LIMIT
@@ -129,10 +149,7 @@ impl Roster {
         bytes.extend_from_slice(&network.0);
         bytes.push(if locked { LOCKED } else { 0 });
         bytes.push(players.len() as u8);
-        for player in &players {
-            bytes.extend_from_slice(&player.key.0);
-            write(&mut bytes, &player.name);
-        }
+        enter(&mut bytes, &players);
         bytes.extend(gone.iter().flatten());
         let signature = identity.sign(&signed(&bytes));
         bytes.extend_from_slice(&signature.0);
@@ -140,6 +157,7 @@ impl Roster {
             serial,
             network,
             locked,
+            signed: players.len(),
             players,
             gone,
             bytes,
@@ -147,12 +165,7 @@ impl Roster {
     }
 
     pub fn found(network: &Identity, host: Key, name: &str, serial: u64) -> Option<Self> {
-        let players = vec![Player {
-            key: host,
-            public: key::tunnel(&host)?,
-            name: name.to_owned(),
-            address: home(&host),
-        }];
+        let players = vec![player(host, name.to_owned())?];
         sound(&players, &[]).then(|| Self::seal(serial, false, players, Vec::new(), network))
     }
 
@@ -166,27 +179,20 @@ impl Roster {
         let [flags, count] = take::<2>(rest)?;
         let mut listed = Vec::new();
         for _ in 0..count {
-            let key: Key = Bytes(take(rest)?);
-            listed.push((key, read(rest)?));
+            listed.push(entry(rest)?);
         }
         let (gone, odd) = rest.as_chunks::<MARK>();
         if !odd.is_empty() || !verify(&network, &signed(content), &Bytes(*signature)) {
             return None;
         }
-        let player = |(key, name): (Key, String)| {
-            Some(Player {
-                key,
-                public: key::tunnel(&key)?,
-                name,
-                address: home(&key),
-            })
-        };
-        let players: Option<Vec<Player>> = listed.into_iter().map(player).collect();
+        let players = listed.into_iter().map(|(key, name)| player(key, name));
+        let players: Option<Vec<Player>> = players.collect();
         let players = players.filter(|players| sound(players, gone))?;
         Some(Self {
             serial,
             network,
             locked: flags & LOCKED != 0,
+            signed: players.len(),
             players,
             gone: gone.to_vec(),
             bytes: bytes.to_vec(),
@@ -232,8 +238,56 @@ impl Roster {
     pub fn take(&mut self, bytes: &[u8]) -> bool {
         let higher = bytes > self.bytes.as_slice();
         let list = higher.then(|| Self::parse(bytes)).flatten();
-        let ours = list.filter(|list| list.network() == self.network());
-        ours.map(|list| *self = list).is_some()
+        let Some(list) = list.filter(|list| list.network() == self.network()) else {
+            return false;
+        };
+        let held = std::mem::replace(self, list);
+        for player in &held.players[held.signed..] {
+            if held.gone(&player.public) || !self.gone(&player.public) {
+                let _ = self.add(player.key, &player.name);
+            }
+        }
+        true
+    }
+
+    pub fn unlisted(&self) -> Vec<u8> {
+        let mut entries = Vec::new();
+        enter(&mut entries, &self.players[self.signed..]);
+        entries
+    }
+
+    pub fn add(&mut self, key: Key, name: &str) -> Result<(), Refusal> {
+        if self.player(&key).is_some() {
+            return Ok(());
+        }
+        if self.players.len() >= NETWORK_LIMIT {
+            return Err(Refusal::Full);
+        }
+        let added = player(key, name.to_owned()).filter(|_| named(name));
+        let added = added.ok_or(Refusal::Declined)?;
+        if self.players.iter().any(|listed| collide(listed, &added)) {
+            return Err(Refusal::Address);
+        }
+        let before = self.players[self.signed..].partition_point(|held| held.key < key);
+        self.players.insert(self.signed + before, added);
+        Ok(())
+    }
+
+    pub fn attach(&mut self, mut entries: &[u8]) -> bool {
+        let before = self.players.len();
+        while let Some((key, name)) = entry(&mut entries) {
+            let _ = self.add(key, &name);
+        }
+        self.players.len() > before
+    }
+
+    pub fn detach(&mut self, key: &Key) -> bool {
+        let mut unlisted = self.players[self.signed..].iter();
+        let place = unlisted.position(|player| player.key == *key);
+        if let Some(place) = place {
+            self.players.remove(self.signed + place);
+        }
+        place.is_some()
     }
 
     fn renew(
@@ -281,30 +335,19 @@ impl Roster {
         serial: u64,
         identity: &Identity,
     ) -> Result<(), Refusal> {
-        if self.player(&player).is_some() {
+        let mut next = self.clone();
+        next.add(player, name)?;
+        if next.signed == next.players.len() {
             return Ok(());
         }
-        if self.players.len() >= NETWORK_LIMIT {
-            return Err(Refusal::Full);
-        }
-        let public = key::tunnel(&player).ok_or(Refusal::Declined)?;
-        let address = home(&player);
-        if self.players.iter().any(|listed| listed.address == address) {
-            return Err(Refusal::Address);
-        }
-        let mut players = self.players.clone();
-        players.push(Player {
-            key: player,
-            public,
-            name: name.to_owned(),
-            address,
-        });
-        let mut gone = self.gone.clone();
-        gone.retain(|held| *held != mark(&public));
-        match self.renew(self.locked, players, gone, serial, identity) {
-            true => Ok(()),
-            false => Err(Refusal::Declined),
-        }
+        let signed = next.sign(serial, identity);
+        signed.then(|| *self = next).ok_or(Refusal::Declined)
+    }
+
+    pub fn sign(&mut self, serial: u64, identity: &Identity) -> bool {
+        let (players, mut gone) = (self.players.clone(), self.gone.clone());
+        gone.retain(|held| !players.iter().any(|listed| mark(&listed.public) == *held));
+        self.renew(self.locked, players, gone, serial, identity)
     }
 
     pub fn remove(&mut self, player: &Key, serial: u64, identity: &Identity) -> bool {
@@ -738,5 +781,122 @@ pub mod tests {
         new.admit(guest.key(), "Guest", 2, &network).unwrap();
         assert_ne!(old.digest(), new.digest());
         assert_eq!(old.digest(), Roster::parse(old.bytes()).unwrap().digest());
+    }
+
+    #[test]
+    fn unlisted_players_stand_behind_the_signed_ones_in_an_order_everyone_shares() {
+        let (network, guests) = (identity(), [identity(), identity(), identity()]);
+        let mut roster = founded(&network);
+        let signed = roster.clone();
+        let [first, second, third] = &guests;
+        roster.admit(first.key(), "First", 2, &network).unwrap();
+        let listed = roster.clone();
+        for (guest, name) in [(second, "Second"), (third, "Third")] {
+            assert_eq!(roster.add(guest.key(), name), Ok(()));
+            assert_eq!(roster.add(guest.key(), "Again"), Ok(()));
+        }
+        let mut other = listed.clone();
+        other.add(third.key(), "Third").unwrap();
+        assert!(other.attach(&roster.unlisted()));
+        assert!(!other.attach(&roster.unlisted()));
+        assert_eq!(other, roster);
+        assert_eq!(names(&roster)[..2], ["Owner", "First"]);
+        let tail: Vec<Key> = roster.players()[2..].iter().map(|held| held.key).collect();
+        assert!(tail.is_sorted() && tail.len() == 2);
+        assert_eq!(roster.bytes(), listed.bytes());
+        assert_eq!(roster.digest(), listed.digest());
+        assert!(listed.unlisted().is_empty() && signed.unlisted().is_empty());
+        assert!(!other.detach(&first.key()) && other.detach(&second.key()));
+        assert!(!other.detach(&second.key()));
+        assert_eq!(names(&other), ["Owner", "First", "Third"]);
+        assert_eq!(
+            roster.add(identity().key(), "two words"),
+            Err(Refusal::Declined)
+        );
+        let damaged = &roster.unlisted()[..36];
+        assert!(!listed.clone().attach(damaged));
+        while roster.players().len() < NETWORK_LIMIT {
+            let guest = fresh(&roster);
+            roster.add(guest.key(), "Guest").unwrap();
+        }
+        assert_eq!(roster.add(fresh(&roster).key(), "Late"), Err(Refusal::Full));
+        assert_eq!(roster.add(first.key(), "First"), Ok(()));
+        let (twin, held) = twins();
+        let [twin, held] = [twin, held].map(|secret| Identity::new(&secret).unwrap().key());
+        let mut roster = listed.clone();
+        roster.add(twin, "Twin").unwrap();
+        assert_eq!(roster.add(held, "Taken"), Err(Refusal::Address));
+    }
+
+    #[test]
+    fn an_unlisted_player_stays_until_a_newer_list_names_or_newly_marks_it() {
+        let (network, guest, unlisted) = (identity(), identity(), identity());
+        let mut listed = founded(&network);
+        listed.admit(guest.key(), "Guest", 2, &network).unwrap();
+        let mut held = listed.clone();
+        held.add(unlisted.key(), "Unlisted").unwrap();
+        let after = |held: &Roster, list: &Roster| {
+            let mut held = held.clone();
+            assert!(held.take(list.bytes()));
+            (names(&held).join(" "), held.unlisted().is_empty())
+        };
+        let mut locked = listed.clone();
+        assert!(locked.lock(true, 3, &network));
+        assert_eq!(
+            after(&held, &locked),
+            ("Owner Guest Unlisted".to_owned(), false)
+        );
+        let mut signed = held.clone();
+        assert!(signed.sign(3, &network));
+        assert_eq!(
+            after(&held, &signed),
+            ("Owner Guest Unlisted".to_owned(), true)
+        );
+        let mut removed = signed.clone();
+        assert!(removed.remove(&unlisted.key(), 4, &network));
+        assert_eq!(after(&held, &removed), ("Owner Guest".to_owned(), true));
+        let mut again = removed.clone();
+        again.add(unlisted.key(), "Unlisted").unwrap();
+        let mut later = removed.clone();
+        assert!(later.lock(true, 5, &network));
+        assert_eq!(
+            after(&again, &later),
+            ("Owner Guest Unlisted".to_owned(), false)
+        );
+        let mut full = listed.clone();
+        while full.players().len() < NETWORK_LIMIT {
+            let player = fresh(&full);
+            let collides = home(&player.key()) == home(&unlisted.key());
+            if !collides {
+                full.admit(player.key(), "Player", 6, &network).unwrap();
+            }
+        }
+        let mut crowded = held.clone();
+        assert!(crowded.take(full.bytes()));
+        assert!(crowded.player(&unlisted.key()).is_none());
+        assert!(!held.take(listed.bytes()));
+        assert_eq!(names(&held), ["Owner", "Guest", "Unlisted"]);
+    }
+
+    #[test]
+    fn the_host_signs_all_unlisted_players_at_once_and_forgets_their_marks() {
+        let (network, back, fresh) = (identity(), identity(), identity());
+        let mut roster = founded(&network);
+        roster.admit(back.key(), "Back", 2, &network).unwrap();
+        assert!(roster.remove(&back.key(), 3, &network));
+        let marked = key::tunnel(&back.key()).unwrap();
+        assert!(roster.gone(&marked));
+        for guest in [&back, &fresh] {
+            roster.add(guest.key(), "Guest").unwrap();
+        }
+        assert!(!roster.clone().sign(4, &identity()));
+        assert!(roster.sign(4, &network));
+        assert!(roster.unlisted().is_empty() && !roster.gone(&marked));
+        assert_eq!(names(&roster), ["Owner", "Guest", "Guest"]);
+        assert_eq!(Roster::parse(roster.bytes()).unwrap(), roster);
+        roster.add(identity().key(), "Unlisted").unwrap();
+        assert!(roster.remove(&fresh.key(), 5, &network));
+        assert_eq!(names(&roster), ["Owner", "Guest", "Unlisted"]);
+        assert!(roster.unlisted().is_empty());
     }
 }

@@ -21,6 +21,9 @@ const REFUSE: u8 = 12;
 const NAME: u8 = 14;
 const LEAVE: u8 = 15;
 const BYE: u8 = 16;
+const DOOR: u8 = 17;
+const UNLISTED: u8 = 18;
+const LETTER: u8 = 19;
 
 #[derive(Debug, PartialEq)]
 pub enum Message<'a> {
@@ -39,6 +42,9 @@ pub enum Message<'a> {
     Name(&'a str),
     Leave(Key),
     Bye,
+    Door(&'a [u8]),
+    Unlisted(Key, [u8; 32], &'a [u8]),
+    Letter(Key, &'a [u8]),
 }
 
 pub fn build(message: &Message<'_>, source: Ipv4Addr, destination: Ipv4Addr) -> Vec<u8> {
@@ -131,6 +137,21 @@ pub fn build(message: &Message<'_>, source: Ipv4Addr, destination: Ipv4Addr) -> 
             packet.extend_from_slice(&network.0);
         }
         Message::Bye => packet.push(BYE),
+        Message::Door(door) => {
+            packet.push(DOOR);
+            packet.extend_from_slice(door);
+        }
+        Message::Unlisted(network, digest, entries) => {
+            packet.push(UNLISTED);
+            packet.extend_from_slice(&network.0);
+            packet.extend_from_slice(digest);
+            packet.extend_from_slice(entries);
+        }
+        Message::Letter(network, letter) => {
+            packet.push(LETTER);
+            packet.extend_from_slice(&network.0);
+            packet.extend_from_slice(letter);
+        }
     }
     let length = (packet.len() as u16).to_be_bytes();
     packet[2..4].copy_from_slice(&length);
@@ -195,6 +216,12 @@ pub fn parse(packet: &[u8]) -> Option<Message<'_>> {
         NAME => Message::Name(text(std::mem::take(body))?),
         LEAVE => Message::Leave(Bytes(take(body)?)),
         BYE => Message::Bye,
+        DOOR => Message::Door(std::mem::take(body)),
+        UNLISTED => {
+            let (network, digest) = (Bytes(take(body)?), take(body)?);
+            Message::Unlisted(network, digest, std::mem::take(body))
+        }
+        LETTER => Message::Letter(Bytes(take(body)?), std::mem::take(body)),
         _ => return None,
     };
     body.is_empty().then_some(message)
@@ -231,6 +258,9 @@ mod tests {
             Message::Name("Name"),
             Message::Leave(Bytes([4; 32])),
             Message::Bye,
+            Message::Door(b"door"),
+            Message::Unlisted(Bytes([6; 32]), [7; 32], b"entries"),
+            Message::Letter(Bytes([8; 32]), b"letter"),
         ]
     }
 

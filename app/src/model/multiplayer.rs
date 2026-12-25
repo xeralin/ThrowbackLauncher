@@ -76,10 +76,8 @@ fn dormant(network: &mut Network) {
     for player in &mut network.players {
         player.link = player.link.map(|_| Link::Offline);
     }
-    if let Some(hosted) = &mut network.hosted {
-        hosted.applicants.clear();
-        hosted.accepted.clear();
-    }
+    network.applicants.clear();
+    network.accepted.clear();
 }
 
 fn resting(mut view: View) -> View {
@@ -271,7 +269,7 @@ impl Multiplayer {
 pub(crate) mod bench {
     use std::cell::RefCell;
 
-    use backend::multiplayer::{Applicant, Hosted, Key, Link, Network, Player};
+    use backend::multiplayer::{Applicant, Key, Link, Network, Player};
 
     use super::*;
 
@@ -390,19 +388,25 @@ pub(crate) mod bench {
             };
             let network = |index: usize, host: Player| Network {
                 key: key(NETWORK_OFFSET + index),
-                players: vec![host],
+                own: false,
+                code: None,
                 locked: false,
                 on: true,
-                hosted: None,
+                players: vec![host],
+                applicants: Vec::new(),
+                accepted: Vec::new(),
             };
             let own = |index: usize| {
                 let mut own = network(index, player(0, "Xera".to_owned(), Link::Direct));
-                own.hosted = Some(Hosted {
-                    code: CODE.to_owned(),
-                    applicants: Vec::new(),
-                    accepted: Vec::new(),
-                });
+                (own.own, own.code) = (true, Some(CODE.to_owned()));
                 own
+            };
+            let applicants = |offset: usize, name: &str, count: usize| {
+                let applicant = |index: usize| Applicant {
+                    identity: key(offset + index),
+                    name: format!("{name} {index}"),
+                };
+                (1..=count).map(applicant).collect::<Vec<_>>()
             };
             let mut view = View {
                 online: true,
@@ -420,8 +424,9 @@ pub(crate) mod bench {
             let mut off = 0;
             for (name, value) in plan.split(',').filter_map(|part| part.split_once('=')) {
                 let count = value.parse().unwrap_or(0);
-                let first = view.networks.first_mut();
-                let first = first.filter(|network| network.hosted.is_some());
+                let (mine, joined): (Vec<_>, Vec<_>) =
+                    view.networks.iter_mut().partition(|network| network.own);
+                let (mut mine, joined) = (mine.into_iter(), joined.into_iter());
                 match name {
                     "power" if value == "off" => self.power = Power::Off,
                     "offline" if value == "1" => view.online = false,
@@ -431,57 +436,37 @@ pub(crate) mod bench {
                         view.networks.splice(0..0, (0..count).map(own));
                     }
                     "locked" => {
-                        if let Some(first) = first {
+                        if let Some(first) = mine.next() {
                             first.locked = value == "1";
                         }
                     }
-                    "closed" => {
-                        let joined = view
-                            .networks
-                            .iter_mut()
-                            .filter(|network| network.hosted.is_none());
-                        for network in joined {
-                            network.locked = value == "1";
-                        }
-                    }
+                    "closed" => joined.for_each(|network| network.locked = value == "1"),
+                    "codes" => joined.for_each(|network| {
+                        network.code = (value == "1").then(|| JOINED.to_owned());
+                    }),
                     "applicants" => {
-                        if let Some(hosted) = first.and_then(|first| first.hosted.as_mut()) {
-                            hosted.applicants.extend((1..=count).map(|index| Applicant {
-                                identity: key(200 + index),
-                                name: format!("Guest {index}"),
-                            }));
+                        if let Some(first) = mine.next() {
+                            first.applicants.extend(applicants(200, "Guest", count));
                         }
                     }
                     "elsewhere" => {
-                        let hosted = view.networks.iter_mut();
-                        let second = hosted.filter_map(|network| network.hosted.as_mut()).nth(1);
-                        if let Some(hosted) = second {
-                            hosted.applicants.extend((1..=count).map(|index| Applicant {
-                                identity: key(220 + index),
-                                name: format!("Visitor {index}"),
-                            }));
+                        if let Some(second) = mine.nth(1) {
+                            second.applicants.extend(applicants(220, "Visitor", count));
                         }
                     }
                     "shared" if value == "1" => {
-                        let mut hosted = view.networks.iter_mut();
-                        let mut hosted = hosted.by_ref().filter(|network| network.hosted.is_some());
-                        if let (Some(first), Some(second)) = (hosted.next(), hosted.next()) {
+                        if let (Some(first), Some(second)) = (mine.next(), mine.next()) {
                             second.players.extend(first.players.iter().skip(1).cloned());
-                            if let (Some(from), Some(to)) = (&first.hosted, &mut second.hosted) {
-                                to.applicants.extend(from.applicants.iter().cloned());
-                            }
+                            second.applicants.extend(first.applicants.iter().cloned());
                         }
                     }
                     "accepted" => {
-                        if let Some(hosted) = first.and_then(|first| first.hosted.as_mut()) {
-                            hosted.accepted.extend((1..=count).map(|index| Applicant {
-                                identity: key(250 + index),
-                                name: format!("Joiner {index}"),
-                            }));
+                        if let Some(first) = mine.next() {
+                            first.accepted.extend(applicants(250, "Joiner", count));
                         }
                     }
                     "players" => {
-                        if let Some(first) = first {
+                        if let Some(first) = mine.next() {
                             first.players.extend((1..=count).map(|index| {
                                 player(
                                     index,
@@ -659,7 +644,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use backend::multiplayer::{Applicant, Hosted, Key, Player};
+    use backend::multiplayer::{Applicant, Key, Player};
     use backend::settings::Settings as Store;
     use gpui::{AppContext, Entity, TestAppContext};
 
@@ -827,8 +812,7 @@ mod tests {
             self.launcher.read_with(cx, |launcher, _| {
                 let multiplayer = &launcher.multiplayer;
                 let networks = &multiplayer.view().networks;
-                let hosted = networks.first().and_then(|network| network.hosted.as_ref());
-                let code = hosted.map(|hosted| hosted.code.clone());
+                let code = networks.first().and_then(|network| network.code.clone());
                 (code, multiplayer.power())
             })
         }
@@ -890,6 +874,8 @@ mod tests {
     fn network(fill: &str, on: bool) -> Network {
         Network {
             key: key(fill),
+            own: true,
+            code: Some("CODE".to_owned()),
             locked: false,
             on,
             players: vec![Player {
@@ -897,11 +883,8 @@ mod tests {
                 name: "Xera".to_owned(),
                 link: None,
             }],
-            hosted: Some(Hosted {
-                code: "CODE".to_owned(),
-                applicants: Vec::new(),
-                accepted: Vec::new(),
-            }),
+            applicants: Vec::new(),
+            accepted: Vec::new(),
         }
     }
 
@@ -923,11 +906,8 @@ mod tests {
             name: name.to_string(),
         };
         let mut own = network("a1", true);
-        own.hosted = Some(Hosted {
-            code: code.to_owned(),
-            applicants: names.iter().enumerate().map(applicant).collect(),
-            accepted: Vec::new(),
-        });
+        own.code = Some(code.to_owned());
+        own.applicants = names.iter().enumerate().map(applicant).collect();
         listing(vec![own], false)
     }
 
@@ -1277,13 +1257,12 @@ mod tests {
         let asked = |cx: &mut TestAppContext| {
             stage.launcher.read_with(cx, |launcher, _| {
                 let view = launcher.multiplayer.view();
-                let hosted = view.networks[0].hosted.as_ref();
-                let applicants = hosted.map(|hosted| hosted.applicants.iter());
-                let names = applicants.map(|listed| listed.map(|applicant| applicant.name.clone()));
-                names.map(Iterator::collect::<Vec<_>>)
+                let applicants = view.networks[0].applicants.iter();
+                let names = applicants.map(|applicant| applicant.name.clone());
+                names.collect::<Vec<_>>()
             })
         };
-        assert_eq!(asked(cx), Some(vec!["Ash".to_owned(), "Bo".to_owned()]));
+        assert_eq!(asked(cx), ["Ash", "Bo"]);
         stage.request(cx, Request::Decide(key("a1"), key("10"), true));
         stage.request(cx, Request::Decide(key("a1"), key("11"), false));
         stage.request(cx, Request::Renew(key("a1")));
@@ -1296,8 +1275,7 @@ mod tests {
         };
         ended.networks[0].on = false;
         stage.send(cx, Update::View(ended));
-        assert_eq!(asked(cx), Some(Vec::new()));
-        assert!(stage.events().is_empty());
+        assert!(asked(cx).is_empty() && stage.events().is_empty());
     }
 
     #[gpui::test]

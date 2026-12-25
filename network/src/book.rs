@@ -23,6 +23,8 @@ struct Stored {
     founded: Vec<String>,
     buried: Vec<String>,
     chains: Vec<(Key, String)>,
+    doors: Vec<(Key, String)>,
+    unlisted: Vec<(Key, String)>,
     off: Vec<Key>,
 }
 
@@ -31,6 +33,7 @@ pub struct Book {
     key: String,
     founded: Vec<String>,
     chains: Vec<(Key, [u8; 32])>,
+    doors: Vec<(Key, Vec<u8>)>,
     networks: Vec<Roster>,
     off: Vec<Key>,
     buried: Vec<Roster>,
@@ -91,7 +94,12 @@ impl Book {
             stored.founded.iter().filter_map(seeded).collect();
         let own = |network: &Key| founded.iter().any(|(_, held)| held.key() == *network);
         let listed = |list: &String| {
-            let roster = Roster::parse(&unhex(list)?)?;
+            let mut roster = Roster::parse(&unhex(list)?)?;
+            let mut unlisted = stored.unlisted.iter();
+            let unlisted = unlisted.find(|(network, _)| *network == roster.network());
+            if let Some(entries) = unlisted.and_then(|(_, entries)| unhex(entries)) {
+                roster.attach(&entries);
+            }
             let kept = roster.host() != player || own(&roster.network());
             (kept && roster.player(&player).is_some()).then_some(roster)
         };
@@ -104,6 +112,9 @@ impl Book {
             mine.then_some((*network, chain))
         };
         let chains: Vec<(Key, [u8; 32])> = stored.chains.iter().filter_map(chained).collect();
+        let door = |(network, door): &(Key, String)| Some((*network, unhex(door)?));
+        let mut doors: Vec<(Key, Vec<u8>)> = stored.doors.iter().filter_map(door).collect();
+        doors.retain(|(network, _)| held(network));
         let off: Vec<Key> = stored.off.iter().copied().filter(held).collect();
         let parsed = |list: &String| Roster::parse(&unhex(list)?);
         let buried: Vec<Roster> = stored.buried.iter().filter_map(parsed).collect();
@@ -111,6 +122,7 @@ impl Book {
             || founded.len() < stored.founded.len()
             || buried.len() < stored.buried.len()
             || chains.len() < stored.chains.len()
+            || doors.len() < stored.doors.len()
             || off.len() < stored.off.len();
         let (founded, hosted): (Vec<String>, Vec<Identity>) = founded.into_iter().unzip();
         let mut book = Self {
@@ -118,6 +130,7 @@ impl Book {
             key: stored.key,
             founded,
             chains,
+            doors,
             networks,
             off,
             buried,
@@ -135,6 +148,12 @@ impl Book {
         }
         let networks = self.networks.iter().map(|roster| hex(roster.bytes()));
         let buried = self.buried.iter().map(|roster| hex(roster.bytes()));
+        let unlisted = self
+            .networks
+            .iter()
+            .map(|roster| (roster.network(), roster.unlisted()));
+        let unlisted = unlisted.filter(|(_, entries)| !entries.is_empty());
+        let sealed = |(network, bytes): &(Key, Vec<u8>)| (*network, hex(bytes));
         let stored = Stored {
             key: self.key.clone(),
             networks: networks.collect(),
@@ -147,6 +166,8 @@ impl Book {
                 .iter()
                 .map(|(network, chain)| (*network, hex(chain)))
                 .collect(),
+            doors: self.doors.iter().map(sealed).collect(),
+            unlisted: unlisted.map(|entry| sealed(&entry)).collect(),
             off: self.off.clone(),
         };
         let bytes = toml::to_string(&stored).ok()?.into_bytes();
@@ -193,6 +214,16 @@ impl Book {
             Some((_, kept)) => *kept = chain,
             None => self.chains.push((network, chain)),
         }
+        self.unsaved = true;
+    }
+
+    pub fn doors(&self) -> &[(Key, Vec<u8>)] {
+        &self.doors
+    }
+
+    pub fn door(&mut self, network: Key, door: Vec<u8>) {
+        self.doors.retain(|(held, _)| *held != network);
+        self.doors.push((network, door));
         self.unsaved = true;
     }
 
@@ -255,6 +286,7 @@ impl Book {
 
     pub fn forget(&mut self, network: &Key) {
         self.networks.retain(|roster| roster.network() != *network);
+        self.doors.retain(|(held, _)| held != network);
         self.prune();
         self.unsaved = true;
     }
@@ -617,6 +649,67 @@ mod tests {
             book.part(*network, *host);
         }
         assert_eq!(book.farewells(), &parted[3..]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_door_and_the_unlisted_players_survive_a_restart_until_the_network_is_left() {
+        let folder = folder("doors");
+        let file = folder.join("multiplayer.toml");
+        let (host, guest, own) = (identity(), identity(), open(&file).2);
+        let (mut book, network) = (own, identity());
+        save(&mut book);
+        let (own, _, mut book) = open(&file);
+        let mut joined = Roster::found(&network, host.key(), "Owner", 1).unwrap();
+        joined.add(own.key(), "Own").unwrap();
+        joined.add(guest.key(), "Guest").unwrap();
+        book.store(joined.clone());
+        let other = with(&identity(), &host, &own);
+        book.store(other.clone());
+        for door in [vec![1; 40], vec![2; 40]] {
+            book.door(network.key(), door);
+        }
+        book.door(other.network(), vec![3; 40]);
+        save(&mut book);
+
+        let (_, _, mut book) = open(&file);
+        assert_eq!(book.networks(), [joined, other.clone()]);
+        assert_eq!(
+            book.doors(),
+            [(network.key(), vec![2; 40]), (other.network(), vec![3; 40])]
+        );
+        assert!(book.draft().is_none());
+        book.forget(&network.key());
+        save(&mut book);
+
+        let (_, _, book) = open(&file);
+        assert_eq!(book.doors(), [(other.network(), vec![3; 40])]);
+        let left = stored(&file);
+        assert!(left.unlisted.is_empty());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn damaged_doors_and_unlisted_players_cost_nothing_else() {
+        let folder = folder("damaged-doors");
+        let file = folder.join("multiplayer.toml");
+        let (own, _, mut book) = open(&file);
+        let joined = with(&identity(), &identity(), &own);
+        book.store(joined.clone());
+        save(&mut book);
+        let mut written = stored(&file);
+        let network = joined.network();
+        written.doors = vec![
+            (identity().key(), "00".to_owned()),
+            (network, "zz".to_owned()),
+        ];
+        written.unlisted = vec![(network, "00ff".to_owned())];
+        fs::write(&file, toml::to_string(&written).unwrap()).unwrap();
+        let (_, _, mut book) = open(&file);
+        assert_eq!(book.networks(), [joined]);
+        assert!(book.doors().is_empty());
+        save(&mut book);
+        assert!(stored(&file).doors.is_empty());
         fs::remove_dir_all(folder).unwrap();
     }
 }
