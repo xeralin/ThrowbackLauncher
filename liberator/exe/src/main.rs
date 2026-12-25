@@ -10,7 +10,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use windows_sys::core::{s, w, PCWSTR};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::Debug::WriteProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32First, Process32Next, PROCESSENTRY32, TH32CS_SNAPPROCESS,
@@ -20,6 +20,7 @@ use windows_sys::Win32::System::Memory::{
     CreateFileMappingW, MapViewOfFile, VirtualAllocEx, VirtualFreeEx, FILE_MAP_WRITE, MEM_COMMIT,
     MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
 };
+use windows_sys::Win32::System::ProcessStatus::K32EnumProcessModules;
 use windows_sys::Win32::System::Threading::{
     CreateRemoteThread, GetExitCodeThread, OpenProcess, WaitForSingleObject, INFINITE,
     LPTHREAD_START_ROUTINE, PROCESS_CREATE_THREAD, PROCESS_QUERY_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -32,7 +33,6 @@ const DLL_NAME: &str = "Liberator.dll";
 const OPTIONS: PCWSTR = w!("LiberatorOptions");
 const LOAD_TIMEOUT: Duration = Duration::from_secs(60);
 const LOAD_POLL: Duration = Duration::from_millis(250);
-const LOAD_WAIT_MS: u32 = 15000;
 const EXECUTABLES: [&[u8]; 4] = [
     b"RainbowSixGame.exe",
     b"RainbowSix.exe",
@@ -70,6 +70,12 @@ fn wide(path: &Path) -> Vec<u8> {
         .collect()
 }
 
+fn started(game: HANDLE) -> bool {
+    let (mut module, mut needed) = (null_mut(), 0);
+    let size = size_of::<HMODULE>() as u32;
+    unsafe { K32EnumProcessModules(game, &mut module, size, &mut needed) != 0 }
+}
+
 fn load(pid: u32, dll: &Path) -> Option<HANDLE> {
     let handle = unsafe {
         OpenProcess(
@@ -86,6 +92,10 @@ fn load(pid: u32, dll: &Path) -> Option<HANDLE> {
     if handle.is_null() {
         return None;
     }
+    if !started(handle) {
+        unsafe { CloseHandle(handle) };
+        return None;
+    }
     let path = wide(dll);
     let mut module = 0;
     unsafe {
@@ -96,9 +106,8 @@ fn load(pid: u32, dll: &Path) -> Option<HANDLE> {
             let start: LPTHREAD_START_ROUTINE =
                 transmute(GetProcAddress(kernel, s!("LoadLibraryW")));
             let thread = CreateRemoteThread(handle, null(), 0, start, remote, 0, null_mut());
-            if WaitForSingleObject(thread, LOAD_WAIT_MS) == WAIT_OBJECT_0 {
-                GetExitCodeThread(thread, &mut module);
-            }
+            WaitForSingleObject(thread, INFINITE);
+            GetExitCodeThread(thread, &mut module);
             CloseHandle(thread);
         }
         VirtualFreeEx(handle, remote, 0, MEM_RELEASE);
