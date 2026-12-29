@@ -1691,8 +1691,11 @@ impl Launcher {
             return;
         };
         let (account, limit) = (self.settings.steam_account(), self.settings.max_downloads());
-        download.commands = depot_commands(season, &account, &download.target, limit).into();
-        if let Err(cause) = fs::create_dir_all(&download.target) {
+        let files = self.paths.dd_files();
+        let commands = depot_commands(season, &account, &download.target, &files, limit);
+        download.commands = commands.into();
+        let prepared = fs::create_dir_all(&download.target);
+        if let Err(cause) = prepared.and_then(|()| depot::write_file_list(&files)) {
             error(log::fail("Setup failed", cause), cx);
             return self.end_run(false, cx);
         }
@@ -2317,6 +2320,8 @@ mod tests {
         assert_eq!(rig.calls(), ["fetch loader=true"]);
         let target = rig.lib.join(VANILLA);
         assert!(target.is_dir());
+        let files = rig.paths.dd_files();
+        assert!(files.is_file());
         let common = [
             "-app",
             "359550",
@@ -2325,6 +2330,8 @@ mod tests {
             "-remember-password",
             "-dir",
             &target.to_string_lossy(),
+            "-filelist",
+            &files.to_string_lossy(),
             "-validate",
             "-max-downloads",
             "25",

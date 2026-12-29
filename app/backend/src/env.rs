@@ -332,6 +332,10 @@ impl Paths {
         self.bin_dir().join(DD_MEMBER)
     }
 
+    pub fn dd_files(&self) -> PathBuf {
+        self.bin_dir().join("DepotDownloader.txt")
+    }
+
     pub fn dd_zip(&self) -> PathBuf {
         self.bin_dir().join(DD_ASSET)
     }

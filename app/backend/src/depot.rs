@@ -13,6 +13,7 @@ use crate::github::{Progress, RateLimitError, download_error, fetch_to, github_a
 use crate::heatedmetal::HmFilesRemovedError;
 use crate::log::fail;
 use crate::manifest::Download;
+use crate::throwbackloader::dll_names;
 
 pub const STAGING_HEADROOM: u64 = 2 * GIB;
 pub const LOGIN_FAILED: &str = "Steam login failed";
@@ -77,10 +78,16 @@ pub fn ensure_depotdownloader(paths: &Paths, progress: Progress, force: bool) ->
     Ok(bin)
 }
 
+pub fn write_file_list(file: &Path) -> io::Result<()> {
+    let ours: Vec<String> = dll_names().map(regex::escape).collect();
+    fs::write(file, format!("regex:^(?!(?:{})$)\n", ours.join("|")))
+}
+
 pub fn depot_commands(
     download: &Download,
     steam_account: &str,
     target: &Path,
+    file_list: &Path,
     max_downloads: u32,
 ) -> [DepotCommand; 2] {
     let depots = [
@@ -104,6 +111,8 @@ pub fn depot_commands(
             "-remember-password".into(),
             "-dir".into(),
             target.into(),
+            "-filelist".into(),
+            file_list.into(),
             "-validate".into(),
             "-max-downloads".into(),
             max_downloads.to_string().into(),
@@ -445,7 +454,8 @@ mod tests {
             hm_version: None,
         };
         let target = Path::new("/games/R6 Library/Y1S0_Vanilla");
-        let commands = depot_commands(&download, "steam user", target, 8);
+        let files = Path::new("/data/bin/DepotDownloader.txt");
+        let commands = depot_commands(&download, "steam user", target, files, 8);
         let args = |depot: &str, manifest: &str| -> Vec<OsString> {
             [
                 "-depot",
@@ -459,6 +469,8 @@ mod tests {
                 "-remember-password",
                 "-dir",
                 "/games/R6 Library/Y1S0_Vanilla",
+                "-filelist",
+                "/data/bin/DepotDownloader.txt",
                 "-validate",
                 "-max-downloads",
                 "8",
@@ -479,9 +491,18 @@ mod tests {
                 },
             ]
         );
-        let limit = depot_commands(&download, "", Path::new("x"), 100);
-        assert_eq!(limit[1].args[13], "100");
+        let limit = depot_commands(&download, "", Path::new("x"), files, 100);
+        assert_eq!(limit[1].args.last().unwrap(), "100");
         assert_eq!(limit[0].args[7], "");
+    }
+
+    #[test]
+    fn the_file_list_leaves_the_files_of_the_loader_out() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("DepotDownloader.txt");
+        write_file_list(&file).unwrap();
+        let list = "regex:^(?!(?:defaultargs\\.dll|steam_api64\\.dll|uplay_r1_loader64\\.dll|upc_r1_loader64\\.dll|upc_r2_loader64\\.dll|uplay_r2_loader64\\.dll)$)\n";
+        assert_eq!(fs::read_to_string(&file).unwrap(), list);
     }
 
     #[test]

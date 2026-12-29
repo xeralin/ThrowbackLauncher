@@ -114,7 +114,12 @@ fn remove_cache(paths: &Paths) -> Result<(), String> {
         path.extension()
             .is_some_and(|suffix| suffix.eq_ignore_ascii_case("7z"))
     });
-    let tools = [paths.dd_bin(), paths.sevenz_bin(), paths.errors_file()];
+    let tools = [
+        paths.dd_bin(),
+        paths.dd_files(),
+        paths.sevenz_bin(),
+        paths.errors_file(),
+    ];
     for file in tools.into_iter().chain(archives) {
         missing_ok(fs::remove_file(&file), &file)?;
     }
@@ -1284,6 +1289,7 @@ mod tests {
         let bin = paths.bin_dir();
         let removed = [
             paths.dd_bin(),
+            paths.dd_files(),
             paths.sevenz_bin(),
             paths.errors_file(),
             bin.join("Unstable.7z"),

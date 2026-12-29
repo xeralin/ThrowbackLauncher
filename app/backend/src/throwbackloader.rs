@@ -38,7 +38,7 @@ fn literal(value: &str) -> String {
     quoted + "\""
 }
 
-fn dll_names() -> impl Iterator<Item = &'static str> {
+pub fn dll_names() -> impl Iterator<Item = &'static str> {
     TL_DLLS_COMMON.into_iter().chain(TL_LOADERS)
 }
 
