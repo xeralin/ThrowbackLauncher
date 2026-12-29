@@ -8,7 +8,7 @@ use image::DynamicImage;
 use image::imageops::FilterType;
 
 const WIDTHS: [u32; 4] = [640, 1280, 1920, 2560];
-const QUALITY: f32 = 90.;
+const QUALITY: f32 = 85.;
 const NAME: &str = "Throwback Launcher";
 const ICON: &str = "../.github/icon.ico";
 const TRAY_SIZES: [u32; 2] = [22, 64];
