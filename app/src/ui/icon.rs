@@ -26,6 +26,14 @@ pub const INFO: &[u8] = glyph!(
 pub const CANCEL: &[u8] = glyph!("none", "M7.5 7.5 16.5 16.5M16.5 7.5 7.5 16.5");
 pub const CROSS: &[u8] = glyph!("none", "M18 6 6 18M6 6l12 12");
 pub const WINDOW_CLOSE: &[u8] = glyph!("none", "M5.5 5.5l13 13M18.5 5.5l-13 13", "1.5");
+pub const PICTURE: &[u8] = glyph!(
+    "none",
+    "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM11 9a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM21 15l-3.1-3.1a2 2 0 0 0-2.8 0L6 21"
+);
+pub const PALETTE: &[u8] = glyph!(
+    "none",
+    "M12 22a10 10 0 1 1 10-10c0 2.8-2.2 4-4.5 4H15a2 2 0 0 0-1.5 3.3c.9 1.1.3 2.7-1.5 2.7ZM6.5 12h.01M9 7.5h.01M15 7.5h.01M17.5 12h.01"
+);
 pub const PLAY: &[u8] = glyph!("none", "M8.5 5.7 18.5 12l-10 6.3Z");
 pub const PAUSE: &[u8] = glyph!("none", "M9.5 6v12M14.5 6v12");
 pub const EYE: &[u8] = glyph!(

@@ -388,7 +388,7 @@ fn the_switch_stops_and_starts_the_liberator(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_support_switches_flip_their_settings_both_ways(cx: &mut TestAppContext) {
+fn the_support_tiles_flip_their_settings_both_ways(cx: &mut TestAppContext) {
     let (bench, cx) = bench(cx, "");
     bench.launcher.update(cx, |launcher, cx| {
         launcher.settings.set_flag(Flag::ReduceMotion, true, cx)

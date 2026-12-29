@@ -1,27 +1,32 @@
 use crate::ui::px;
 use backend::settings::Flag;
 use gpui::{
-    Context, Div, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder,
+    App, Context, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Render, Stateful,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
 use super::{Mark, column_item};
 use crate::data::liberator_builds::{SeasonRow, years};
 use crate::model::Launcher;
+use crate::ui::icon::{PALETTE, PICTURE, icon};
 use crate::ui::kit::{box_text, code_chip, panel, table_cell};
+use crate::ui::motion::{self, EASE_IN_OUT, FAST, sub};
 use crate::ui::prose::{STEP, inline, step_box, steps};
 use crate::ui::scroll::scroll;
-use crate::ui::switch::switch;
-use crate::ui::theme::{FONT_BODY, REM, TEXT_MUTED, Typeface};
+use crate::ui::tabs::segments;
+use crate::ui::theme::{
+    FONT_BODY, FONT_BODY_SEMIBOLD, REM, SURFACE, SURFACE_2, TEXT, TEXT_MUTED, TEXT_UI, Theme,
+    Typeface,
+};
 
 const GUIDE: [&str; 3] = [
     "Create a local custom game",
     "Select the game mode in the **Playlist** tab",
     "For any PvE mode, make sure all players are on the **blue team**, then start the match",
 ];
-const TOGGLES: [(Flag, &str); 2] = [
-    (Flag::EventBackgrounds, "Event backgrounds"),
-    (Flag::AccentSync, "Accent sync"),
+const OPTIONS: [(Flag, &str, &[u8]); 2] = [
+    (Flag::EventBackgrounds, "Event backgrounds", PICTURE),
+    (Flag::AccentSync, "Accent sync", PALETTE),
 ];
 const GAP: f32 = 16.;
 const BELOW: f32 = 20.;
@@ -53,6 +58,38 @@ fn season_rows(rows: &'static [SeasonRow]) -> Div {
             .child(cell().justify_center().child(code_chip(row.build)));
     }
     panel().mb(px(BELOW)).child(grid)
+}
+
+fn option(
+    name: &'static str,
+    glyph: &'static [u8],
+    checked: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let id = ElementId::from(name);
+    let hover = motion::hover(&id, FAST, window, cx);
+    let on = if checked { 1. } else { 0. };
+    let on = motion::transition(sub(&id, "on"), on, FAST, EASE_IN_OUT, window, cx);
+    let color = TEXT_MUTED.mix(TEXT, on.max(hover.amount));
+    let lit = color.mix(Theme::get(cx).action, on);
+    div()
+        .id(id)
+        .flex()
+        .flex_grow_1()
+        .items_center()
+        .justify_center()
+        .gap(px(7.))
+        .min_h(px(30.))
+        .px(px(8.))
+        .bg(SURFACE.mix(SURFACE_2, hover.amount).solid())
+        .face(FONT_BODY_SEMIBOLD, TEXT_UI)
+        .line_height(px(17.))
+        .text_color(color.solid())
+        .map(|element| hover.follow(element))
+        .debug_selector(move || name.to_owned())
+        .child(icon(glyph, 16.).text_color(lit.solid()))
+        .child(div().top(px(-1.)).child(name))
 }
 
 #[derive(Default)]
@@ -91,27 +128,14 @@ impl Render for Support {
             })
             .collect();
         let launcher = Launcher::handle(cx);
-        let toggles = TOGGLES.map(|(flag, name)| {
+        let [left, right] = OPTIONS.map(|(flag, name, glyph)| {
             let checked = launcher.read(cx).settings.flag(flag);
             let launcher = launcher.clone();
-            let control = switch(
-                name,
-                checked,
-                move |value, _, cx| {
-                    launcher.update(cx, |launcher, cx| {
-                        launcher.settings.set_flag(flag, value, cx)
-                    });
-                },
-                window,
-                cx,
-            );
-            step_box()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(GAP))
-                .child(name)
-                .child(control)
+            option(name, glyph, checked, window, cx).on_click(move |_, _, cx| {
+                launcher.update(cx, |launcher, cx| {
+                    launcher.settings.set_flag(flag, !checked, cx)
+                });
+            })
         });
         let side = div()
             .flex()
@@ -120,7 +144,11 @@ impl Render for Support {
             .max_w(px(280.))
             .mb(px(BELOW))
             .child(step_box().child(steps(guide)))
-            .children(toggles);
+            .child(
+                segments()
+                    .child(left.rounded_l(px(7.)))
+                    .child(right.rounded_r(px(7.))),
+            );
         let content = div()
             .flex()
             .flex_wrap()
