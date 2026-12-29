@@ -33,6 +33,7 @@ fn button(
         .flex()
         .flex_none()
         .items_center()
+        .justify_center()
         .h(px(32.))
         .px(px(1.1 * REM))
         .rounded(px(6.))

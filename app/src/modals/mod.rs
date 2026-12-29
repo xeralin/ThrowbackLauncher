@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use backend::env::IS_WINDOWS;
 use gpui::{
-    AnyElement, App, Context, Deferred, Div, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder,
+    App, Context, Deferred, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
 };
 
 use crate::model::Launcher;
@@ -349,16 +349,14 @@ impl Modals {
         let dismiss = cancel.clone();
         let back = secondary("login-cancel", "Cancel", window, cx)
             .on_click(move |_, window, cx| dismiss(window, cx));
-        let guide = guide.map(IntoElement::into_any_element);
-        let mut keys: Vec<AnyElement> = guide.into_iter().collect();
-        keys.push(back.into_any_element());
+        let mut keys = vec![back];
         let asks = form.asks();
         if asks {
             let send = submit.clone();
             let log_in = primary("login-submit", "Log in", window, cx)
                 .on_click(move |_, window, cx| send(window, cx))
                 .when(!ready, disable);
-            keys.push(log_in.into_any_element());
+            keys.push(log_in);
         }
         let body = form.body(window, cx);
         let sheet = self
@@ -367,6 +365,10 @@ impl Modals {
             .sheet(body)
             .title(form.title())
             .footer(keys);
+        let sheet = match guide {
+            Some(guide) => sheet.note(guide),
+            None => sheet,
+        };
         let sheet = sheet.form().on_close(move |window, cx| cancel(window, cx));
         let sheet = match asks {
             true => sheet.on_confirm(move |window, cx| submit(window, cx)),

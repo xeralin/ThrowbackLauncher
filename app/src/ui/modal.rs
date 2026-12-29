@@ -68,6 +68,7 @@ pub struct Sheet<'a> {
     modal: &'a Modal,
     title: Option<AnyElement>,
     body: AnyElement,
+    note: Option<AnyElement>,
     footer: Vec<AnyElement>,
     aside: Option<AnyElement>,
     side: Option<AnyElement>,
@@ -164,6 +165,7 @@ impl Modal {
             modal: self,
             title: None,
             body: body.into_any_element(),
+            note: None,
             footer: Vec::new(),
             aside: None,
             side: None,
@@ -179,6 +181,11 @@ impl Modal {
 impl Sheet<'_> {
     pub fn title(mut self, title: impl IntoElement) -> Self {
         self.title = Some(title.into_any_element());
+        self
+    }
+
+    pub fn note(mut self, note: impl IntoElement) -> Self {
+        self.note = Some(note.into_any_element());
         self
     }
 
@@ -328,16 +335,13 @@ impl Sheet<'_> {
                     .children(self.title.map(|title| modal_title(title).mb(px(TITLE_GAP)))),
             )
             .when(!footer.is_empty(), |frame| {
-                frame.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_end()
-                        .gap(px(8.))
-                        .mt(px(24.))
-                        .children(footer),
-                )
+                let row = div().flex_none().gap(px(8.)).mt(px(24.));
+                let row = if self.note.is_none() && footer.len() > 1 {
+                    row.grid().grid_cols(footer.len() as u16)
+                } else {
+                    row.flex().items_center().justify_end()
+                };
+                frame.child(row.children(self.note).children(footer))
             });
         let aside = self
             .aside
@@ -539,6 +543,37 @@ mod tests {
         assert!(is_open());
         cx.simulate_click(point(px(1.), px(1.)), Modifiers::default());
         assert!(!is_open());
+    }
+
+    #[gpui::test]
+    fn buttons_share_the_width_unless_a_note_stands_beside_them(cx: &mut TestAppContext) {
+        let noted = Rc::new(Cell::new(false));
+        let beside = noted.clone();
+        let cx = mount(cx, move |window, cx| {
+            let buttons = [
+                secondary("keep", "Cancel", window, cx),
+                primary("queue", "Queue download", window, cx),
+            ];
+            let modal = Modal::new(cx);
+            let sheet = modal.sheet("Body").footer(buttons);
+            let sheet = match beside.get() {
+                true => sheet.note("Why?"),
+                false => sheet,
+            };
+            sheet.show(window, cx).into_any_element()
+        });
+        let mut widths = |note: bool| {
+            noted.set(note);
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            ["Cancel", "Queue download"].map(|label| cx.debug_bounds(label).unwrap().size.width)
+        };
+        let half = px((WIDTH - 2. - 2. * PAD - 8.) / 2.);
+        assert_eq!(widths(false), [half, half]);
+        let [cancel, queue] = widths(true);
+        assert!(cancel < queue && queue < half);
     }
 
     #[gpui::test]
