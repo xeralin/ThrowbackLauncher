@@ -511,6 +511,16 @@ fn the_missing_modal_waits_for_the_page_and_stays_away_after_cancel(cx: &mut Tes
 }
 
 #[gpui::test]
+fn the_missing_modal_leaves_a_blocked_start_to_the_exclusion_modal(cx: &mut TestAppContext) {
+    let (bench, cx) = bench(cx, "");
+    bench.say(cx, "tried\nblocked");
+    cx.executor().advance_clock(shell::ENTER);
+    cx.run_until_parked();
+    assert!(!bench.missing(cx));
+    assert!(bench.page.read_with(cx, |page, _| !page.available));
+}
+
+#[gpui::test]
 fn the_missing_modal_downloads_the_file_and_leaves(cx: &mut TestAppContext) {
     let (bench, cx) = bench(cx, "tried");
     cx.executor().advance_clock(shell::ENTER);

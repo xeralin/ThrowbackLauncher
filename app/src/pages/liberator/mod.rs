@@ -169,13 +169,14 @@ impl LiberatorPage {
         let liberator = &launcher.liberator;
         let enabled = launcher.settings.flag(Flag::LiberatorEnabled);
         let ready = ready(liberator);
+        let blocked = liberator.blocked().is_some();
         self.available = liberator.state().attached || liberator.available();
         let tab = gate(self.tab, self.playlist_ready, &ready);
         self.playlist_ready = ready.playlist;
         if tab != self.tab {
             self.turn(tab, cx);
         }
-        if self.risen && enabled && !self.available && !self.dismissed {
+        if self.risen && enabled && !self.available && !self.dismissed && !blocked {
             self.missing.open(window, cx);
         } else {
             self.missing.close(window, cx);

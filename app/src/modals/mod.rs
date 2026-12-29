@@ -14,7 +14,7 @@ use gpui::{
 use crate::model::Launcher;
 use crate::model::download::{DownloadEvent, LoginKind};
 use crate::model::launch::LaunchEvent;
-use crate::model::liberator::LiberatorEvent;
+use crate::model::liberator::{LiberatorEvent, Obstacle};
 use crate::model::settings::Library;
 use crate::ui::button::{primary, secondary};
 use crate::ui::kit::{busy, disable};
@@ -22,7 +22,7 @@ use crate::ui::modal::Modal;
 use crate::ui::prose::{BODY, inline, link};
 use crate::ui::theme::{FONT_BODY, TEXT_UI, Typeface};
 use login::{Form, Submission};
-use steps::{archive_steps, exclusion};
+use steps::{archive_steps, exclusion, smart_app_control};
 
 const LOADER_URL: &str = "https://github.com/xeralin/ThrowbackLoader";
 
@@ -63,7 +63,7 @@ pub struct Modals {
     login: Slot<Form>,
     space: Slot<f64>,
     missing: Slot<Missing>,
-    exclusion: Slot<()>,
+    obstacle: Slot<Obstacle>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -79,15 +79,17 @@ fn layer(
 impl Modals {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let launcher = Launcher::handle(cx);
-        let (login, shortfall) = {
-            let download = &launcher.read(cx).download;
-            (download.login_kind(), download.disk_shortfall())
+        let (login, shortfall, blocked) = {
+            let launcher = launcher.read(cx);
+            let download = &launcher.download;
+            let blocked = launcher.liberator.blocked();
+            (download.login_kind(), download.disk_shortfall(), blocked)
         };
         let mut modals = Self {
             login: Slot::new(cx),
             space: Slot::new(cx),
             missing: Slot::new(cx),
-            exclusion: Slot::new(cx),
+            obstacle: Slot::new(cx),
             _subscriptions: [
                 cx.subscribe_in(&launcher, window, Self::download_event),
                 cx.subscribe_in(&launcher, window, Self::launch_event),
@@ -102,6 +104,9 @@ impl Modals {
         };
         if let Some(shortfall) = shortfall {
             modals.space.show(shortfall, window, cx);
+        }
+        if let Some(obstacle) = blocked {
+            modals.obstacle.show(obstacle, window, cx);
         }
         modals.ask_login(login, window, cx);
         modals
@@ -149,34 +154,72 @@ impl Modals {
         cx: &mut Context<Self>,
     ) {
         match event {
-            LiberatorEvent::Exclusion => self.exclusion.show((), window, cx),
+            LiberatorEvent::Obstacle(obstacle) => self.obstacle.show(*obstacle, window, cx),
             LiberatorEvent::Restored | LiberatorEvent::Error(_) => {
-                self.exclusion.hide(window, cx);
+                self.obstacle.hide(window, cx);
             }
         }
         cx.notify();
     }
 
-    fn exclusion_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Deferred> {
-        self.exclusion.shown?;
-        let risk = "Windows Security may remove `Liberator.exe` and other files.";
-        let advice = inline("exclusion-risk", risk, BODY, window, cx);
-        let body = exclusion(advice, None, window, cx);
-        let quit =
-            secondary("exclusion-cancel", "Cancel", window, cx).on_click(|_, _, cx| cx.quit());
-        let download = primary("exclusion-download", "Download", window, cx);
-        let (quit, download) = if self.launcher.read(cx).liberator.busy() {
-            (disable(quit), busy(download, window, cx))
-        } else {
-            let launcher = self.launcher.clone();
-            let download = download.on_click(move |_, _, cx| {
-                launcher.update(cx, |launcher, cx| launcher.liberator.restore(cx));
-            });
-            (quit, download)
+    fn obstacle_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Deferred> {
+        let obstacle = self.obstacle.shown?;
+        let (title, sentence) = match obstacle {
+            Obstacle::Missing => (
+                "Antivirus exclusion",
+                "Windows Security may remove `Liberator.exe` and other files.",
+            ),
+            Obstacle::Antivirus => (
+                "Antivirus exclusion",
+                "Windows Security may have blocked `Liberator.exe`.",
+            ),
+            Obstacle::SmartAppControl => (
+                "Smart App Control",
+                "Smart App Control blocked `Liberator.exe`.",
+            ),
         };
-        let sheet = self.exclusion.modal.sheet(body);
-        let sheet = sheet.title("Antivirus exclusion");
-        Some(sheet.footer([quit, download]).show(window, cx))
+        let sentence = inline("obstacle", sentence, BODY, window, cx);
+        let body = if obstacle == Obstacle::SmartAppControl {
+            smart_app_control(sentence, window, cx)
+        } else {
+            exclusion(sentence, None, window, cx)
+        };
+        let sheet = self.obstacle.modal.sheet(body).title(title);
+        let loading = self.launcher.read(cx).liberator.busy();
+        let launcher = self.launcher.clone();
+        let restore = move |cx: &mut App| {
+            launcher.update(cx, |launcher, cx| launcher.liberator.restore(cx));
+        };
+        let cancel = window.handler_for(&cx.entity(), |modals, window, cx| {
+            modals.obstacle.hide(window, cx);
+            cx.notify();
+        });
+        let sheet = match obstacle {
+            Obstacle::Missing => {
+                let quit = secondary("obstacle-cancel", "Cancel", window, cx)
+                    .on_click(|_, _, cx| cx.quit());
+                let download = primary("obstacle-download", "Download", window, cx);
+                let (quit, download) = if loading {
+                    (disable(quit), busy(download, window, cx))
+                } else {
+                    (quit, download.on_click(move |_, _, cx| restore(cx)))
+                };
+                sheet.footer([quit, download])
+            }
+            Obstacle::Antivirus => {
+                sheet.confirm("Download", loading, move |_, cx| restore(cx), cancel)
+            }
+            Obstacle::SmartAppControl => {
+                let retry = window.handler_for(&cx.entity(), |modals, window, cx| {
+                    modals.obstacle.hide(window, cx);
+                    let launcher = &modals.launcher;
+                    launcher.update(cx, |launcher, cx| launcher.start_liberator(cx));
+                    cx.notify();
+                });
+                sheet.confirm("Retry", false, retry, cancel)
+            }
+        };
+        Some(sheet.show(window, cx))
     }
 
     fn ask_login(&mut self, kind: Option<LoginKind>, window: &mut Window, cx: &mut Context<Self>) {
@@ -451,8 +494,8 @@ impl Render for Modals {
             .children(layer("login", window, |window| {
                 self.login_modal(window, cx)
             }))
-            .children(layer("exclusion", window, |window| {
-                self.exclusion_modal(window, cx)
+            .children(layer("obstacle", window, |window| {
+                self.obstacle_modal(window, cx)
             }))
     }
 }
@@ -504,7 +547,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path().join("asset"), dir.path().join("data"));
         let library = dir.path().join("lib");
-        fs::create_dir_all(&paths.data_root).unwrap();
+        fs::create_dir_all(paths.bin_dir()).unwrap();
         fs::create_dir_all(&library).unwrap();
         let library = library.display();
         let settings = format!("[settings]\ndiscord_rpc = false\nlibraries = ['{library}']\n");
@@ -833,12 +876,12 @@ mod tests {
         let open = |cx: &mut VisualTestContext| {
             bench
                 .modals
-                .read_with(cx, |modals, _| modals.exclusion.shown.is_some())
+                .read_with(cx, |modals, _| modals.obstacle.shown.is_some())
         };
         let ask = |cx: &mut VisualTestContext| {
-            bench
-                .launcher
-                .update(cx, |_, cx| cx.emit(LiberatorEvent::Exclusion));
+            bench.launcher.update(cx, |_, cx| {
+                cx.emit(LiberatorEvent::Obstacle(Obstacle::Missing))
+            });
             cx.run_until_parked();
         };
         bench
@@ -861,5 +904,56 @@ mod tests {
         bench.launcher.update(cx, |_, cx| cx.emit(failed));
         cx.run_until_parked();
         assert!(!open(cx));
+    }
+
+    #[gpui::test]
+    fn after_a_blocked_start_the_exclusion_modal_can_be_left(cx: &mut TestAppContext) {
+        let (bench, cx) = bench(cx, Downloader::default());
+        let shown = |modals: &Entity<Modals>, cx: &mut VisualTestContext| {
+            modals.read_with(cx, |modals, _| modals.obstacle.shown)
+        };
+        bench
+            .launcher
+            .update(cx, |launcher, _| launcher.liberator.stage("blocked"));
+        let bin = bench
+            .launcher
+            .read_with(cx, |launcher, _| launcher.paths.liberator_bin());
+        assert_eq!(shown(&bench.modals, cx), None);
+        let (modals, cx) = cx.add_window_view(Modals::new);
+        assert_eq!(shown(&modals, cx), Some(Obstacle::Antivirus));
+        press(cx, "escape");
+        assert_eq!(shown(&modals, cx), None);
+        assert!(!bin.exists());
+
+        bench.launcher.update(cx, |_, cx| {
+            cx.emit(LiberatorEvent::Obstacle(Obstacle::Antivirus))
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(&modals, cx), Some(Obstacle::Antivirus));
+        click(cx, "Download");
+        cx.run_until_parked();
+        assert_eq!(shown(&modals, cx), None);
+        assert!(bin.is_file());
+    }
+
+    #[gpui::test]
+    fn after_smart_app_control_a_retry_needs_no_download(cx: &mut TestAppContext) {
+        let (bench, cx) = bench(cx, Downloader::default());
+        let launcher = bench.launcher.clone();
+        let shown = |modals: &Entity<Modals>, cx: &mut VisualTestContext| {
+            modals.read_with(cx, |modals, _| modals.obstacle.shown)
+        };
+        launcher.update(cx, |launcher, _| {
+            launcher.liberator.stage("smart-app-control")
+        });
+        let (modals, cx) = cx.add_window_view(Modals::new);
+        assert_eq!(shown(&modals, cx), Some(Obstacle::SmartAppControl));
+        click(cx, "Retry");
+        cx.run_until_parked();
+        assert_eq!(shown(&modals, cx), None);
+        launcher.read_with(cx, |launcher, _| {
+            assert_eq!(launcher.liberator.blocked(), None);
+            assert!(!launcher.paths.liberator_bin().exists());
+        });
     }
 }

@@ -33,7 +33,7 @@ fn rejected(event: &SettingsEvent) -> Option<Notice> {
 fn attached(event: &LiberatorEvent) -> Option<Notice> {
     match event {
         LiberatorEvent::Error(message) => Some((message.clone(), Some(LIBERATOR))),
-        LiberatorEvent::Exclusion | LiberatorEvent::Restored => None,
+        LiberatorEvent::Obstacle(_) | LiberatorEvent::Restored => None,
     }
 }
 

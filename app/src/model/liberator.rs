@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::io::{self, BufRead, BufReader, ErrorKind, Write};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::ops::ControlFlow;
@@ -22,10 +23,29 @@ use super::Launcher;
 const ATTACH_DELAY: Duration = Duration::from_millis(1500);
 const ATTACH_DELAY_MAX: Duration = Duration::from_secs(30);
 const ACCEPT_POLL: Duration = Duration::from_millis(200);
+const SMART_APP_CONTROL: [i32; 8] = [4551, 4556, 4557, 4558, 4559, 4580, 4581, 4582];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Obstacle {
+    Missing,
+    Antivirus,
+    SmartAppControl,
+}
+
+impl Obstacle {
+    fn of(error: &io::Error) -> Self {
+        let code = error.raw_os_error();
+        if code.is_some_and(|code| SMART_APP_CONTROL.contains(&code)) {
+            Self::SmartAppControl
+        } else {
+            Self::Antivirus
+        }
+    }
+}
 
 pub enum LiberatorEvent {
     Error(SharedString),
-    Exclusion,
+    Obstacle(Obstacle),
     Restored,
 }
 
@@ -162,6 +182,7 @@ impl Host for System {
 }
 
 struct Plan {
+    windows: bool,
     paths: Paths,
     libraries: Vec<PathBuf>,
     season_proton: Vec<(String, String)>,
@@ -172,14 +193,20 @@ struct Plan {
 
 type Launched = (Box<dyn Process>, TcpListener);
 
-fn launch(host: &dyn Host, plan: &Plan) -> Result<Launched, Option<String>> {
-    let failed = |error: io::Error| Some(fail("Liberator loading failed", error));
-    let bin = host.fetch(&plan.paths).map_err(Some)?;
-    let mut command = if IS_WINDOWS {
+enum Refusal {
+    Waiting,
+    Blocked(Obstacle),
+    Failed(String),
+}
+
+fn launch(host: &dyn Host, plan: &Plan) -> Result<Launched, Refusal> {
+    let failed = |error: io::Error| Refusal::Failed(fail("Liberator loading failed", error));
+    let bin = host.fetch(&plan.paths).map_err(Refusal::Failed)?;
+    let mut command = if plan.windows {
         Command::new(bin)
     } else {
         let Some(env) = host.game_env(&plan.libraries) else {
-            return Err(None);
+            return Err(Refusal::Waiting);
         };
         let key = env.prefix.file_name().unwrap_or_default().to_string_lossy();
         let pinned = plan
@@ -189,7 +216,7 @@ fn launch(host: &dyn Host, plan: &Plan) -> Result<Launched, Option<String>> {
         let season = pinned.map_or("", |(_, internal)| internal);
         let protons = host.protons(&plan.paths);
         let Some(proton) = resolve_proton(&protons, season, &plan.proton) else {
-            return Err(Some(NO_PROTON.to_owned()));
+            return Err(Refusal::Failed(NO_PROTON.to_owned()));
         };
         let target = format!("Z:{}", bin.to_string_lossy().replace('/', "\\"));
         let mut command = Command::new(&proton.binary);
@@ -208,7 +235,15 @@ fn launch(host: &dyn Host, plan: &Plan) -> Result<Launched, Option<String>> {
         .arg(if plan.event_backgrounds { "1" } else { "0" })
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let process = host.spawn(command).map_err(failed)?;
+    let process = host.spawn(command).map_err(|error| {
+        let obstacle = Obstacle::of(&error);
+        let refusal = failed(error);
+        if plan.windows {
+            Refusal::Blocked(obstacle)
+        } else {
+            refusal
+        }
+    })?;
     Ok((process, listener))
 }
 
@@ -250,11 +285,13 @@ struct Selection {
 }
 
 pub struct Liberator {
+    pub windows: bool,
     paths: Paths,
     host: Arc<dyn Host>,
     active: bool,
     busy: bool,
     tried: bool,
+    blocked: Option<Obstacle>,
     keys: BTreeSet<String>,
     delay: Duration,
     next_attempt: Option<Instant>,
@@ -267,11 +304,13 @@ pub struct Liberator {
 impl Liberator {
     pub fn new(paths: Paths) -> Self {
         Self {
+            windows: IS_WINDOWS,
             paths,
             host: Arc::new(System),
             active: false,
             busy: false,
             tried: false,
+            blocked: None,
             keys: BTreeSet::new(),
             delay: ATTACH_DELAY,
             next_attempt: None,
@@ -291,7 +330,11 @@ impl Liberator {
     }
 
     pub fn available(&self) -> bool {
-        !self.tried || liberator_ready(&self.paths)
+        self.blocked.is_none() && (!self.tried || liberator_ready(&self.paths))
+    }
+
+    pub fn blocked(&self) -> Option<Obstacle> {
+        self.blocked
     }
 
     pub fn busy(&self) -> bool {
@@ -351,13 +394,19 @@ impl Liberator {
         self.busy = true;
         cx.notify();
         let (host, paths) = (self.host.clone(), self.paths.clone());
-        let fetch = cx.background_spawn(async move { host.fetch(&paths) });
+        let fetch = cx.background_spawn(async move {
+            if asked {
+                let _ = fs::remove_file(paths.liberator_bin());
+            }
+            host.fetch(&paths)
+        });
         cx.spawn(async move |this, cx| {
             let fetched = fetch.await;
             this.update(cx, |this, cx| {
                 this.liberator.busy = false;
                 if asked {
                     this.liberator.tried = true;
+                    this.liberator.blocked = None;
                     cx.emit(match fetched {
                         Ok(_) => LiberatorEvent::Restored,
                         Err(message) => LiberatorEvent::Error(message.into()),
@@ -372,6 +421,7 @@ impl Liberator {
 
     pub fn stop(&mut self, cx: &mut Context<Launcher>) {
         self.active = false;
+        self.blocked = None;
         self.kill(cx);
     }
 
@@ -388,7 +438,8 @@ impl Liberator {
         self.delay > ATTACH_DELAY
     }
 
-    fn reset_delay(&mut self) {
+    fn reset_attempts(&mut self) {
+        self.blocked = None;
         self.delay = ATTACH_DELAY;
         self.next_attempt = None;
     }
@@ -417,7 +468,12 @@ impl Liberator {
         self.state = state;
     }
 
-    fn launched(&mut self, launched: Result<Launched, Option<String>>, cx: &mut Context<Launcher>) {
+    fn block(&mut self, obstacle: Obstacle, cx: &mut Context<Launcher>) {
+        self.blocked = Some(obstacle);
+        cx.emit(LiberatorEvent::Obstacle(obstacle));
+    }
+
+    fn launched(&mut self, launched: Result<Launched, Refusal>, cx: &mut Context<Launcher>) {
         self.busy = false;
         self.tried = true;
         cx.notify();
@@ -427,9 +483,11 @@ impl Liberator {
                 process.stop();
                 return self.back_off(cx);
             }
-            Err(message) => {
-                if let Some(message) = message {
-                    cx.emit(LiberatorEvent::Error(message.into()));
+            Err(refusal) => {
+                match refusal {
+                    Refusal::Waiting => {}
+                    Refusal::Blocked(obstacle) => self.block(obstacle, cx),
+                    Refusal::Failed(message) => cx.emit(LiberatorEvent::Error(message.into())),
                 }
                 return self.back_off(cx);
             }
@@ -473,6 +531,10 @@ impl Liberator {
         let failure = match session.process.exited() {
             Some(exit) => {
                 fail("Liberator Runtime exited", exit);
+                let dll = self.paths.liberator_bin().with_extension("dll");
+                if self.windows && !dll.is_file() {
+                    self.block(Obstacle::Antivirus, cx);
+                }
                 None
             }
             None => match accept(listener) {
@@ -543,6 +605,8 @@ impl Liberator {
             match (line, serde_json::from_str(line)) {
                 ("tried", _) => self.tried = true,
                 ("busy", _) => self.busy = true,
+                ("blocked", _) => self.blocked = Some(Obstacle::Antivirus),
+                ("smart-app-control", _) => self.blocked = Some(Obstacle::SmartAppControl),
                 (_, Ok(Event::State(state))) => self.set_state(state),
                 (_, Ok(Event::Tree { tree })) => self.tree = tree,
                 _ => {}
@@ -564,13 +628,13 @@ impl Launcher {
         }
     }
 
-    pub fn prepare_liberator(&mut self, windows: bool, cx: &mut Context<Self>) {
+    pub fn prepare_liberator(&mut self, cx: &mut Context<Self>) {
         let paths = &self.liberator.paths;
         if !self.settings.flag(Flag::LiberatorEnabled) || liberator_ready(paths) {
             return;
         }
-        if windows && !paths.liberator_bin().exists() {
-            cx.emit(LiberatorEvent::Exclusion);
+        if self.liberator.windows && !paths.liberator_bin().exists() {
+            cx.emit(LiberatorEvent::Obstacle(Obstacle::Missing));
         } else {
             self.liberator.fetch(false, cx);
         }
@@ -578,7 +642,7 @@ impl Launcher {
 
     pub fn start_liberator(&mut self, cx: &mut Context<Self>) {
         self.liberator.active = true;
-        self.liberator.reset_delay();
+        self.liberator.reset_attempts();
         self.tick_liberator(cx);
     }
 
@@ -592,12 +656,12 @@ impl Launcher {
         let keys: BTreeSet<String> = throwback.cloned().collect();
         let alive = part.session.is_some();
         if keys.is_empty() || (alive && keys.is_disjoint(&part.keys)) {
-            part.reset_delay();
+            part.reset_attempts();
             if alive {
                 part.kill(cx);
             }
         }
-        let idle = part.session.is_none() && !part.busy;
+        let idle = part.session.is_none() && !part.busy && part.blocked.is_none();
         let now = cx.background_executor().now();
         let due = part.next_attempt.is_none_or(|at| now >= at);
         if keys.is_empty() || !idle || !due || (part.retrying() && !liberator_ready(&part.paths)) {
@@ -610,6 +674,7 @@ impl Launcher {
         let season_proton = self.settings.store.entries(Entries::SeasonProton);
         let proton = self.settings.stored_proton().to_owned();
         let plan = Plan {
+            windows: part.windows,
             paths: part.paths.clone(),
             libraries: self.settings.roots().to_vec(),
             season_proton,
@@ -637,7 +702,7 @@ mod tests {
     use std::fs;
     use std::rc::Rc;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 
     use backend::pe::versioned_exe;
     use backend::settings::Settings as Store;
@@ -649,6 +714,7 @@ mod tests {
     const KEY: &str = "Y5S3_ShadowLegacy";
     const OTHER: &str = "Y1S0_Vanilla";
     const HEATED: &str = "Y5S3_HeatedMetal";
+    const ACCESS_DENIED: i32 = 5;
     const ATTACHED: &str = "{\"event\":\"state\",\"attached\":true,\"unlocked\":true,\
         \"capabilities\":{\"fullFeature\":true,\"skip\":false,\"later\":true}}\n";
     const TREE: &str = "{\"event\":\"tree\",\"tree\":[{\"text\":\"Multiplayer\",\"id\":\"\",\
@@ -661,7 +727,7 @@ mod tests {
         env: Mutex<Option<ProtonEnv>>,
         protons: Mutex<Vec<Proton>>,
         commands: Mutex<Vec<Vec<String>>>,
-        refuse: AtomicBool,
+        refuse: AtomicI32,
         exit: Arc<Mutex<Option<String>>>,
         stopped: Arc<AtomicUsize>,
     }
@@ -706,8 +772,9 @@ mod tests {
         }
 
         fn spawn(&self, command: Command) -> io::Result<Box<dyn Process>> {
-            if self.refuse.load(Ordering::SeqCst) {
-                return Err(ErrorKind::PermissionDenied.into());
+            let code = self.refuse.load(Ordering::SeqCst);
+            if code != 0 {
+                return Err(io::Error::from_raw_os_error(code));
             }
             let text = |part: &OsStr| part.to_string_lossy().into_owned();
             let mut line = vec![text(command.get_program())];
@@ -786,7 +853,7 @@ mod tests {
                 cx.subscribe(&launcher, move |_, event: &LiberatorEvent, _| {
                     seen.borrow_mut().push(match event {
                         LiberatorEvent::Error(message) => message.to_string(),
-                        LiberatorEvent::Exclusion => "exclusion".to_owned(),
+                        LiberatorEvent::Obstacle(obstacle) => format!("{obstacle:?}"),
                         LiberatorEvent::Restored => "restored".to_owned(),
                     });
                 })
@@ -799,6 +866,17 @@ mod tests {
                 launcher,
                 errors,
             }
+        }
+
+        fn windows(&self, windows: bool, cx: &mut TestAppContext) {
+            self.launcher
+                .update(cx, |launcher, _| launcher.liberator.windows = windows);
+        }
+
+        fn restore(&self, cx: &mut TestAppContext) {
+            self.launcher
+                .update(cx, |launcher, cx| launcher.liberator.restore(cx));
+            cx.run_until_parked();
         }
 
         fn show(&self, cx: &mut TestAppContext, folders: &[&str]) {
@@ -1138,19 +1216,19 @@ mod tests {
     #[gpui::test]
     fn a_season_change_while_connecting_replaces_the_runtime(cx: &mut TestAppContext) {
         let stage = Stage::new(cx, "[settings]\n");
-        stage.host.refuse.store(true, Ordering::SeqCst);
+        stage.host.refuse.store(ACCESS_DENIED, Ordering::SeqCst);
         stage.start(cx, &[KEY]);
-        stage.host.refuse.store(false, Ordering::SeqCst);
+        stage.host.refuse.store(0, Ordering::SeqCst);
         stage.pass(cx, ATTACH_DELAY);
         stage.tick(cx, &[KEY]);
         stage.pass(cx, Duration::from_secs(90));
         stage.tick(cx, &[KEY]);
         assert_eq!((stage.spawned(), stage.stopped()), (1, 0));
 
-        stage.host.refuse.store(true, Ordering::SeqCst);
+        stage.host.refuse.store(ACCESS_DENIED, Ordering::SeqCst);
         stage.tick(cx, &[OTHER]);
         assert_eq!((stage.attempts(), stage.stopped()), (3, 1));
-        stage.host.refuse.store(false, Ordering::SeqCst);
+        stage.host.refuse.store(0, Ordering::SeqCst);
         stage.pass(cx, ATTACH_DELAY - Duration::from_millis(1));
         stage.tick(cx, &[OTHER]);
         assert_eq!(stage.attempts(), 3);
@@ -1193,7 +1271,7 @@ mod tests {
     #[gpui::test]
     fn a_runtime_that_cannot_start_is_reported(cx: &mut TestAppContext) {
         let stage = Stage::new(cx, "[settings]\n");
-        stage.host.refuse.store(true, Ordering::SeqCst);
+        stage.host.refuse.store(ACCESS_DENIED, Ordering::SeqCst);
         stage.start(cx, &[KEY]);
         assert_eq!(stage.errors(), ["Liberator loading failed"]);
         stage.tick(cx, &[KEY]);
@@ -1201,7 +1279,7 @@ mod tests {
         stage.pass(cx, ATTACH_DELAY);
         stage.tick(cx, &[KEY]);
         assert_eq!(stage.errors(), ["Liberator loading failed"; 2]);
-        stage.host.refuse.store(false, Ordering::SeqCst);
+        stage.host.refuse.store(0, Ordering::SeqCst);
         if !IS_WINDOWS {
             stage.host.protons.lock().unwrap().clear();
             stage.pass(cx, 2 * ATTACH_DELAY);
@@ -1213,6 +1291,92 @@ mod tests {
         stage.tick(cx, &[KEY]);
         assert_eq!((stage.spawned(), stage.stopped()), (1, 0));
         stage.attach(cx);
+    }
+
+    #[gpui::test]
+    fn a_start_that_windows_refuses_asks_for_an_exclusion_once(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx, "[settings]\n");
+        stage.windows(true, cx);
+        stage.host.refuse.store(ACCESS_DENIED, Ordering::SeqCst);
+        stage.start(cx, &[KEY]);
+        assert_eq!(stage.errors(), ["Antivirus"]);
+        assert!(stage.read(cx, |liberator| liberator.blocked().is_some()
+            && !liberator.available()));
+        stage.pass(cx, ATTACH_DELAY_MAX);
+        stage.tick(cx, &[KEY]);
+        assert_eq!(stage.attempts(), 1);
+
+        stage.tick(cx, &[]);
+        assert!(stage.read(cx, Liberator::available));
+        stage.tick(cx, &[KEY]);
+        assert_eq!((stage.attempts(), stage.errors().len()), (2, 2));
+        stage.stop(cx);
+        assert_eq!(stage.read(cx, Liberator::blocked), None);
+    }
+
+    #[gpui::test]
+    fn restore_replaces_a_blocked_file_and_starts_it(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx, "[settings]\n");
+        stage.windows(true, cx);
+        stage.host.refuse.store(ACCESS_DENIED, Ordering::SeqCst);
+        stage.start(cx, &[KEY]);
+        stage.host.refuse.store(0, Ordering::SeqCst);
+        stage.pass(cx, ATTACH_DELAY);
+
+        let failure = "Liberator download failed";
+        *stage.host.fetch_error.lock().unwrap() = Some(failure.to_owned());
+        stage.restore(cx);
+        assert!(!stage.paths.liberator_bin().exists());
+        assert!(stage.read(cx, |liberator| liberator.blocked().is_none()
+            && !liberator.available()));
+        *stage.host.fetch_error.lock().unwrap() = None;
+        stage.restore(cx);
+        assert_eq!(stage.errors(), ["Antivirus", failure, "restored"]);
+        stage.tick(cx, &[KEY]);
+        assert_eq!(stage.spawned(), 1);
+        stage.attach(cx);
+    }
+
+    #[gpui::test]
+    fn smart_app_control_is_told_apart_and_the_same_file_starts_afterwards(
+        cx: &mut TestAppContext,
+    ) {
+        let stage = Stage::new(cx, "[settings]\n");
+        stage.windows(true, cx);
+        for code in SMART_APP_CONTROL {
+            stage.host.refuse.store(code, Ordering::SeqCst);
+            stage.start(cx, &[KEY]);
+            let blocked = stage.read(cx, Liberator::blocked);
+            assert_eq!(blocked, Some(Obstacle::SmartAppControl), "{code}");
+        }
+        assert_eq!(stage.errors(), ["SmartAppControl"; SMART_APP_CONTROL.len()]);
+
+        stage.host.refuse.store(0, Ordering::SeqCst);
+        stage.start(cx, &[KEY]);
+        assert_eq!(stage.read(cx, Liberator::blocked), None);
+        assert_eq!(stage.spawned(), 1);
+        stage.attach(cx);
+    }
+
+    #[gpui::test]
+    fn a_runtime_whose_dll_is_gone_asks_for_an_exclusion_on_windows(cx: &mut TestAppContext) {
+        let stage = Stage::new(cx, "[settings]\n");
+        stage.windows(true, cx);
+        *stage.host.exit.lock().unwrap() = Some("exit=1".to_owned());
+        let dll = stage.paths.liberator_bin().with_extension("dll");
+        fs::create_dir_all(stage.paths.bin_dir()).unwrap();
+        fs::write(&dll, "").unwrap();
+        stage.start(cx, &[KEY]);
+        assert_eq!((stage.stopped(), stage.errors().len()), (1, 0));
+
+        fs::remove_file(&dll).unwrap();
+        stage.pass(cx, ATTACH_DELAY);
+        stage.tick(cx, &[KEY]);
+        assert_eq!((stage.stopped(), stage.errors().len()), (2, 1));
+        assert_eq!(stage.errors(), ["Antivirus"]);
+        stage.pass(cx, ATTACH_DELAY_MAX);
+        stage.tick(cx, &[KEY]);
+        assert_eq!(stage.spawned(), 2);
     }
 
     #[gpui::test]
@@ -1283,9 +1447,9 @@ mod tests {
     #[gpui::test]
     fn a_lost_connection_is_cleared_and_retried(cx: &mut TestAppContext) {
         let stage = Stage::new(cx, "[settings]\n");
-        stage.host.refuse.store(true, Ordering::SeqCst);
+        stage.host.refuse.store(ACCESS_DENIED, Ordering::SeqCst);
         stage.start(cx, &[KEY]);
-        stage.host.refuse.store(false, Ordering::SeqCst);
+        stage.host.refuse.store(0, Ordering::SeqCst);
         stage.pass(cx, ATTACH_DELAY);
         stage.tick(cx, &[KEY]);
         let mut peer = stage.attach(cx);
@@ -1362,13 +1526,14 @@ mod tests {
     #[gpui::test]
     fn the_start_fetches_quietly_or_asks_for_an_exclusion_on_windows(cx: &mut TestAppContext) {
         let prepare = |stage: &Stage, windows: bool, cx: &mut TestAppContext| {
+            stage.windows(windows, cx);
             let launcher = &stage.launcher;
-            launcher.update(cx, |launcher, cx| launcher.prepare_liberator(windows, cx));
+            launcher.update(cx, |launcher, cx| launcher.prepare_liberator(cx));
             cx.run_until_parked();
             (stage.attempts(), stage.errors())
         };
         let stage = Stage::new(cx, "[settings]\n");
-        assert_eq!(prepare(&stage, true, cx), (0, vec!["exclusion".to_owned()]));
+        assert_eq!(prepare(&stage, true, cx), (0, vec!["Missing".to_owned()]));
 
         let silent = Stage::new(cx, "[settings]\n");
         *silent.host.fetch_error.lock().unwrap() = Some("offline".to_owned());

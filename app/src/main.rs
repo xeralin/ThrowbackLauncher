@@ -17,7 +17,7 @@ mod ui;
 
 use std::time::Duration;
 
-use backend::env::{APP_NAME, DIR_NAME, IS_WINDOWS, Paths, RELAUNCH_ARG, UNINSTALL_ARG};
+use backend::env::{APP_NAME, DIR_NAME, Paths, RELAUNCH_ARG, UNINSTALL_ARG};
 use backend::instance::Lock;
 use backend::settings::Settings;
 use gpui::{
@@ -123,7 +123,7 @@ fn show_window(cx: &mut App) -> Task<()> {
     Task::ready(())
 }
 
-fn start(windows: bool, cx: &mut App) {
+fn start(cx: &mut App) {
     let shown = show_window(cx);
     cx.spawn(async move |cx| {
         shown.await;
@@ -134,7 +134,7 @@ fn start(windows: bool, cx: &mut App) {
                 }
                 launcher.announce_update_outcome(cx);
                 launcher.check_updates(false, cx);
-                launcher.prepare_liberator(windows, cx);
+                launcher.prepare_liberator(cx);
             });
         });
     })
@@ -240,7 +240,7 @@ fn main() {
             async {}
         })
         .detach();
-        start(IS_WINDOWS, cx);
+        start(cx);
         instance::watch(&instance_key, cx);
         tray::init(cx);
     });
@@ -283,7 +283,11 @@ mod tests {
     #[gpui::test]
     fn the_first_start_on_windows_asks_for_an_exclusion(cx: &mut TestAppContext) {
         let _dir = prepare(cx);
-        cx.update(|cx| start(true, cx));
+        cx.update(|cx| {
+            let launcher = model::Launcher::handle(cx);
+            launcher.update(cx, |launcher, _| launcher.liberator.windows = true);
+            start(cx);
+        });
         let window = only(cx);
         let mut cx = VisualTestContext::from_window(window, cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));

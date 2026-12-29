@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::assets::Assets;
 use crate::model::Launcher;
-use crate::model::liberator::LiberatorEvent;
+use crate::model::liberator::{LiberatorEvent, Obstacle};
 use backend::env::{Paths, TL_DLLS_COMMON, TL_LAUNCHER, TL_LOADERS, TL_TOML};
 
 use crate::shell::{Page, Shell};
@@ -208,12 +208,16 @@ pub fn run_from_env() -> bool {
     let window: AnyWindowHandle = shell.expect("headless window").into();
     cx.update_window(window, |_, window, _| window.activate_window())
         .expect("window update");
-    let exclusion = std::env::var_os("TB_QA_EXCLUSION").is_some();
+    let exclusion = std::env::var("TB_QA_EXCLUSION").ok();
     cx.update(|cx| {
         Launcher::handle(cx).update(cx, |launcher, cx| {
             launcher.check_updates(false, cx);
-            if exclusion {
-                cx.emit(LiberatorEvent::Exclusion);
+            if let Some(kind) = exclusion {
+                cx.emit(LiberatorEvent::Obstacle(match kind.as_str() {
+                    "blocked" => Obstacle::Antivirus,
+                    "smart-app-control" => Obstacle::SmartAppControl,
+                    _ => Obstacle::Missing,
+                }));
             }
         });
     });

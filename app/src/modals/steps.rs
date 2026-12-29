@@ -14,6 +14,10 @@ use crate::ui::px;
 use crate::ui::theme::{FONT_BODY_SEMIBOLD, REM, TEXT, Typeface};
 
 const EXCLUSION: &str = "Open [Exclusions](windowsdefender://exclusions) in Windows Security";
+const SMART_APP_CONTROL: [&str; 2] = [
+    "Open [Smart App Control](windowsdefender://smartapp) in Windows Security",
+    "Select **Off**",
+];
 const ARCHIVE: &str =
     "Download the latest `Unstable.7z` from [`#indev-releases`](https://discord.gg/7mR9VxBxWd).";
 const PROTON_BUILD: &str =
@@ -78,6 +82,16 @@ pub fn exclusion(
         .gap(px(12.))
         .child(sentence)
         .child(exclusion_steps(paths, window, cx))
+}
+
+pub fn smart_app_control(sentence: Div, window: &mut Window, cx: &mut App) -> Div {
+    let list = numbered("smart-app-control", SMART_APP_CONTROL, window, cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .child(sentence)
+        .child(step_box().child(steps(list)))
 }
 
 fn proton_steps(window: &mut Window, cx: &mut App) -> Div {
