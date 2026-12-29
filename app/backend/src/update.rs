@@ -16,13 +16,8 @@ use crate::env::{
     NOT_INSTALLED_HM, PACKAGED, Paths, RELAUNCH_ARG, SEVENZ_API_URL, SEVENZ_ASSET, TL_API_URL,
     TL_ASSET, VERSION, parse_version,
 };
-use crate::github::{
-    Progress, RateLimitError, download_error, fetch_to, github_asset, github_json,
-    invalidate_api_cache,
-};
-use crate::heatedmetal::{
-    HM_LATEST, apply_hm, clear_release_cache, ensure_7z, hm_installed_version,
-};
+use crate::github::{Progress, RateLimitError, download_error, fetch_to, github_asset, json};
+use crate::heatedmetal::{HM_LATEST, apply_hm, ensure_7z, hm_installed_version};
 use crate::log::fail;
 use crate::manifest::{Download, hm_folder_name, installed_downloads, is_installed};
 use crate::self_update::{replace_program, staging_file, write_outcome};
@@ -89,7 +84,7 @@ struct Asset {
 }
 
 #[derive(Deserialize)]
-struct Listed {
+pub struct Listed {
     tag_name: String,
     prerelease: bool,
     #[serde(default)]
@@ -115,7 +110,7 @@ pub struct Release {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
-    RateLimit(String),
+    RateLimit,
     Error,
 }
 
@@ -222,8 +217,8 @@ fn self_updatable(paths: &Paths) -> bool {
     PACKAGED && program(paths).is_some()
 }
 
-fn replace_launcher(paths: &Paths, program: &Path, progress: Progress) -> Result<()> {
-    let (_, url) = github_asset(paths, UPDATE_API_URL, PROGRAM_ASSET)?;
+fn replace_launcher(program: &Path, progress: Progress) -> Result<()> {
+    let (_, url) = github_asset(UPDATE_API_URL, PROGRAM_ASSET)?;
     let staged = staging_file(program);
     let swap = || -> Result<()> {
         fetch_to(&url, &staged, progress, None)?;
@@ -242,7 +237,7 @@ fn replace_launcher(paths: &Paths, program: &Path, progress: Progress) -> Result
 fn update_launcher(paths: &Paths, program: Option<PathBuf>, progress: Progress) -> Result<()> {
     program
         .context("APPIMAGE is not set")
-        .and_then(|program| replace_launcher(paths, &program, progress))
+        .and_then(|program| replace_launcher(&program, progress))
         .map_err(|error| download_error(&format!("{APP_NAME} update failed"), error))?;
     write_outcome(paths, true);
     Ok(())
@@ -367,9 +362,8 @@ impl Component {
         }
     }
 
-    fn releases(self, paths: &Paths) -> Result<Vec<Listed>> {
-        let url = self.release_url().trim_end_matches("/latest");
-        github_json(paths, url, false)
+    pub fn releases(self) -> Result<Vec<Listed>> {
+        json(self.release_url().trim_end_matches("/latest"))
     }
 
     fn asset(self) -> &'static str {
@@ -476,18 +470,19 @@ fn published(listed: Vec<Listed>, current: Option<&str>) -> Vec<Release> {
 
 impl Check {
     fn failed(&mut self, component: Component, error: &anyhow::Error, present: bool) {
-        let limit = error.downcast_ref::<RateLimitError>();
-        if limit.is_none() {
+        let limited = error.is::<RateLimitError>();
+        if !limited {
             fail(
                 &format!("{} check failed", component.name()),
                 format!("{error:#}"),
             );
         }
-        if present && !matches!(self.failure, Some(Failure::RateLimit(_))) {
-            let failure = limit.map_or(Failure::Error, |limit| {
-                Failure::RateLimit(limit.to_string())
+        if present && self.failure != Some(Failure::RateLimit) {
+            self.failure = Some(if limited {
+                Failure::RateLimit
+            } else {
+                Failure::Error
             });
-            self.failure = Some(failure);
         }
     }
 }
@@ -515,27 +510,16 @@ fn assess(probes: impl Iterator<Item = Probe>) -> Check {
     check
 }
 
-fn check(install: &Install, force: bool) -> Check {
-    let paths = &install.paths;
-    if force && let Err(error) = invalidate_api_cache(paths) {
-        fail("Update check failed", format!("{error:#}"));
-        return Check {
-            failure: Some(Failure::Error),
-            ..Check::default()
-        };
-    }
+pub fn check(
+    install: &Install,
+    releases: impl Fn(Component) -> Result<Vec<Listed>> + Sync,
+) -> Check {
     let present = Component::ALL.map(|component| component.present(install));
     let found = in_parallel(&Component::ALL, |component| {
-        let listed = component.releases(paths)?;
-        Ok((listed, component.current(install)))
+        Ok((releases(component)?, component.current(install)))
     });
     let probes = Component::ALL.into_iter().zip(present).zip(found);
     assess(probes.map(|((component, present), found)| (component, present, found)))
-}
-
-pub fn available(install: &Install, force: bool) -> Check {
-    clear_release_cache();
-    check(install, force)
 }
 
 pub fn versions(install: &Install) -> Vec<(Component, Option<String>)> {
@@ -547,10 +531,8 @@ pub fn versions(install: &Install) -> Vec<(Component, Option<String>)> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::io::{Cursor, Write};
     use std::sync::{Arc, Mutex};
-    use std::time::SystemTime;
 
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -558,7 +540,7 @@ mod tests {
 
     use super::*;
     use crate::env::{TL_DLLS_COMMON, TL_LAUNCHER, TL_LOADERS, TL_TOML};
-    use crate::github::testing::{Reply, Server};
+    use crate::github::testing::{Reply, Server, seed, set_answer};
     use crate::log::take_recorded;
     use crate::manifest::downloads;
     use crate::pe::versioned_exe;
@@ -583,24 +565,6 @@ mod tests {
             username: "Ash".to_owned(),
         };
         Bench { dir, install }
-    }
-
-    fn seed(paths: &Paths, answers: &[(&str, Value)]) {
-        let fetched = SystemTime::now();
-        let cache: HashMap<&str, Value> = answers
-            .iter()
-            .map(|(url, data)| (*url, json!({"fetched": fetched, "data": data})))
-            .collect();
-        let text = serde_json::to_string(&cache).unwrap();
-        fs::write(paths.api_cache_file(), text).unwrap();
-    }
-
-    fn release(tag: &str, assets: &[(&str, &str)]) -> Value {
-        let assets: Vec<Value> = assets
-            .iter()
-            .map(|(name, url)| json!({"name": name, "url": url}))
-            .collect();
-        json!({"tag_name": tag, "assets": assets})
     }
 
     fn launcher_exe(version: [u32; 3]) -> Vec<u8> {
@@ -667,13 +631,8 @@ mod tests {
         serde_json::from_value(entries).unwrap()
     }
 
-    fn lists(paths: &Paths, lists: [Value; 5]) {
-        let urls = Component::ALL.map(|component| {
-            let url = component.release_url();
-            url.strip_suffix("/latest").unwrap()
-        });
-        let answers: Vec<(&str, Value)> = urls.into_iter().zip(lists).collect();
-        seed(paths, &answers);
+    fn listing(lists: [Value; 5]) -> impl Fn(Component) -> Result<Vec<Listed>> {
+        move |component| Ok(serde_json::from_value(lists[component as usize].clone())?)
     }
 
     #[test]
@@ -945,7 +904,6 @@ mod tests {
 
     #[test]
     fn a_check_lists_what_is_newer_or_unknown_together_with_a_failure() {
-        let limit = |minutes| Err(RateLimitError { minutes }.into());
         let found = |entries: Value, current: Option<&str>| {
             Ok((parsed(entries), current.map(str::to_owned)))
         };
@@ -974,7 +932,7 @@ mod tests {
                 true,
                 found(json!([loader_release]), Some("0.1.8")),
             ),
-            (Component::HeatedMetal, true, limit(2)),
+            (Component::HeatedMetal, true, Err(RateLimitError.into())),
         ];
         let check = assess(probes.into_iter());
         assert_eq!(
@@ -996,12 +954,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(
-            check.failure,
-            Some(Failure::RateLimit(
-                "GitHub rate limit reached, try again in 2 minutes".to_owned()
-            ))
-        );
+        assert_eq!(check.failure, Some(Failure::RateLimit));
         assert_eq!(take_recorded(), ["7z check failed - connection reset"]);
         let versions: Vec<(&str, Vec<&str>)> = check
             .history
@@ -1024,8 +977,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_rate_limit_outranks_other_failures_and_old_releases_are_skipped() {
-        let limit = |minutes| Err(RateLimitError { minutes }.into());
+    fn a_rate_limit_outranks_other_failures_and_old_releases_are_skipped() {
         let failed = || Err(anyhow!("timed out"));
         let loader = |tag: &str| {
             let release = entry(tag, &["ThrowbackLoader.zip"]);
@@ -1038,25 +990,18 @@ mod tests {
 
         let probes = vec![
             (Component::Launcher, true, failed()),
-            (Component::DepotDownloader, true, limit(3)),
+            (Component::DepotDownloader, true, Err(RateLimitError.into())),
             (Component::SevenZip, true, failed()),
             (Component::ThrowbackLoader, true, loader("v0.1.8")),
-            (Component::HeatedMetal, true, limit(1)),
+            (Component::HeatedMetal, true, failed()),
         ];
-        assert_eq!(
-            outcome(probes),
-            (
-                Vec::new(),
-                Some(Failure::RateLimit(
-                    "GitHub rate limit reached, try again in 3 minutes".to_owned()
-                ))
-            )
-        );
+        assert_eq!(outcome(probes), (Vec::new(), Some(Failure::RateLimit)));
         assert_eq!(
             take_recorded(),
             [
                 "Throwback Launcher check failed - timed out",
-                "7z check failed - timed out"
+                "7z check failed - timed out",
+                "Heated Metal check failed - timed out",
             ]
         );
 
@@ -1080,7 +1025,7 @@ mod tests {
     }
 
     #[test]
-    fn a_check_asks_once_per_component_and_lists_the_updates_of_present_ones() {
+    fn a_check_lists_the_updates_of_present_components() {
         let bench = bench();
         let install = &bench.install;
         let paths = &install.paths;
@@ -1091,10 +1036,7 @@ mod tests {
             loader_release["body"] = "## Changed".into();
             let depot = json!([entry("DepotDownloader_3.4.0", &[DD_ASSET])]);
             let none = || json!([]);
-            lists(
-                paths,
-                [none(), depot, none(), json!([loader_release]), none()],
-            );
+            listing([none(), depot, none(), json!([loader_release]), none()])
         };
         let listed = |pending: Vec<Pending>| -> Vec<(&str, String, String)> {
             let updates = pending.into_iter();
@@ -1104,8 +1046,7 @@ mod tests {
         };
         let depot = || ("DepotDownloader", "3.4.0".to_owned(), String::new());
 
-        offer("v0.1.9");
-        let checked = check(install, false);
+        let checked = check(install, offer("v0.1.9"));
         let loader = (
             "ThrowbackLoader",
             "0.1.9".to_owned(),
@@ -1114,14 +1055,12 @@ mod tests {
         assert_eq!(listed(checked.pending), [depot(), loader]);
         assert_eq!(checked.failure, None);
 
-        offer("v0.1.8");
-        let checked = check(install, false);
+        let checked = check(install, offer("v0.1.8"));
         assert_eq!(listed(checked.pending), [depot()]);
         assert_eq!(checked.failure, None);
         assert!(take_recorded().is_empty());
 
-        offer("nightly");
-        let checked = check(install, false);
+        let checked = check(install, offer("nightly"));
         assert_eq!(listed(checked.pending), [depot()]);
         assert_eq!(checked.failure, Some(Failure::Error));
         let recorded = take_recorded();
@@ -1130,18 +1069,13 @@ mod tests {
     }
 
     #[test]
-    fn a_forced_check_stops_when_the_cached_answers_cannot_be_dropped() {
-        let bench = bench();
-        let install = &bench.install;
-        fs::create_dir(install.paths.api_cache_file()).unwrap();
-        let failed = Check {
-            failure: Some(Failure::Error),
-            ..Check::default()
-        };
-        assert_eq!(check(install, true), failed);
-        let recorded = take_recorded();
-        assert_eq!(recorded.len(), 1, "{recorded:?}");
-        assert!(recorded[0].starts_with("Update check failed - "));
+    fn every_component_asks_for_the_release_list_of_its_repository() {
+        for component in Component::ALL {
+            let repository = component.repository();
+            let url = format!("https://api.github.com/repos/{repository}/releases");
+            set_answer(&url, json!([entry("v1", &[])]));
+            assert_eq!(component.releases().unwrap()[0].tag_name, "v1");
+        }
     }
 
     #[test]
@@ -1158,21 +1092,18 @@ mod tests {
             })
         };
         let installed = format!("v{VERSION}");
-        lists(
-            &install.paths,
-            [
-                json!([
-                    listed("v99.0.0", false),
-                    listed(&installed, false),
-                    listed("v0.1.5", true),
-                    listed("v0.1.0", false),
-                ]),
-                json!([listed("DepotDownloader_3.4.0", false)]),
-                json!({"message": "Not Found"}),
-                json!([]),
-                json!([listed("0.3.1", false), {"tag_name": "0.3.0", "prerelease": false}]),
-            ],
-        );
+        let releases = listing([
+            json!([
+                listed("v99.0.0", false),
+                listed(&installed, false),
+                listed("v0.1.5", true),
+                listed("v0.1.0", false),
+            ]),
+            json!([listed("DepotDownloader_3.4.0", false)]),
+            json!({"message": "Not Found"}),
+            json!([]),
+            json!([listed("0.3.1", false), {"tag_name": "0.3.0", "prerelease": false}]),
+        ]);
 
         let kept = |tag: &str, version: &str| Release {
             version: version.to_owned(),
@@ -1186,7 +1117,7 @@ mod tests {
             version: "0.3.0".to_owned(),
             notes: ReleaseNotes::default(),
         };
-        let checked = check(install, false);
+        let checked = check(install, releases);
         assert_eq!(
             checked.history,
             [
@@ -1224,7 +1155,7 @@ mod tests {
                 ("Runtime.zip", "unused"),
                 (PROGRAM_ASSET, &*server.url(path)),
             ];
-            seed(paths, &[(UPDATE_API_URL, release("v99.0.0", &assets))]);
+            seed(UPDATE_API_URL, &assets);
         };
         let program = bench.dir.path().join(PROGRAM_ASSET);
         fs::write(&program, "old").unwrap();
@@ -1242,10 +1173,7 @@ mod tests {
         offer("/limited");
         let limited = update().unwrap_err();
         assert!(limited.is::<RateLimitError>());
-        assert_eq!(
-            limited.to_string(),
-            "GitHub rate limit reached, try again in 2 minutes"
-        );
+        assert_eq!(limited.to_string(), "GitHub rate limit reached");
         assert_eq!(
             update_launcher(paths, None, Some(&report))
                 .unwrap_err()
@@ -1317,7 +1245,7 @@ printf '%s\n' "$@" > "$0.part" && mv "$0.part" "$0.arguments"
         let archive = loader_zip([0, 1, 9]);
         let server = Server::start(move |_| Reply::new(200, archive.clone()));
         let asset = [("ThrowbackLoader.zip", &*server.url("/loader.zip"))];
-        seed(paths, &[(TL_API_URL, release("v0.1.9", &asset))]);
+        seed(TL_API_URL, &asset);
         loader(paths, [0, 1, 8]);
         let broken = season(&install.libraries[0], "Y1S0_Vanilla", [0, 1, 8]);
         let intact = season(&install.libraries[1], "Y5S4_HeatedMetal", [0, 1, 8]);

@@ -312,10 +312,6 @@ impl Paths {
         self.data_root.join("bin")
     }
 
-    pub fn api_cache_file(&self) -> PathBuf {
-        self.bin_dir().join("api_cache.json")
-    }
-
     pub fn errors_file(&self) -> PathBuf {
         self.bin_dir().join("errors.txt")
     }

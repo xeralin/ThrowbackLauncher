@@ -2,19 +2,21 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use backend::env::{Paths, TL_DLLS_COMMON, TL_LAUNCHER, TL_LOADERS, TL_TOML};
+use backend::update::Component;
 use gpui::{
     AnyWindowHandle, AppContext, HeadlessAppContext, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, point,
     px, size,
 };
+use serde_json::Value;
 
 use crate::assets::Assets;
 use crate::model::Launcher;
 use crate::model::liberator::{LiberatorEvent, Obstacle};
-use backend::env::{Paths, TL_DLLS_COMMON, TL_LAUNCHER, TL_LOADERS, TL_TOML};
-
+use crate::model::update::{Listings, Updater};
 use crate::shell::{Page, Shell};
 use crate::ui::toast;
 
@@ -43,9 +45,16 @@ fn shoot(cx: &mut HeadlessAppContext, window: AnyWindowHandle, path: &str, crop:
 
 const LIBRARY: &str = "Y5S3_ShadowLegacy,Y9S2_HeatedMetal";
 const ZONE: &str = "Europe/Berlin";
-const API_CACHE: &str = include_str!("qa/api_cache.json");
-const FETCHED: &str = "\"secs_since_epoch\": ";
-const NOTES_RELEASE: &str = "https://api.github.com/repos/xeralin/ThrowbackLoader/releases";
+const RELEASES: &str = include_str!("qa/releases.json");
+
+fn releases() -> Listings {
+    let mut listed: Value = serde_json::from_str(RELEASES).expect("release lists");
+    if let Ok(notes) = std::env::var("TB_QA_NOTES") {
+        let body = std::fs::read_to_string(notes).expect("notes fixture");
+        listed[Component::ThrowbackLoader.repository()][0]["body"] = body.into();
+    }
+    Listings(listed)
+}
 
 struct Sandbox {
     home: PathBuf,
@@ -87,17 +96,6 @@ impl Sandbox {
         std::fs::create_dir_all(paths.default_downloads_dir()).expect("sandbox downloads");
         let loader = paths.tl_dir();
         std::fs::create_dir_all(&loader).expect("sandbox tools");
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let fetched = format!("{FETCHED}{}", now.expect("clock").as_secs());
-        let mut answers = API_CACHE.replace(&format!("{FETCHED}0"), &fetched);
-        if let Ok(notes) = std::env::var("TB_QA_NOTES") {
-            let body = std::fs::read_to_string(notes).expect("notes fixture");
-            let mut cache: serde_json::Value =
-                serde_json::from_str(&answers).expect("release answers");
-            cache[NOTES_RELEASE]["data"][0]["body"] = body.into();
-            answers = cache.to_string();
-        }
-        std::fs::write(paths.api_cache_file(), answers).expect("sandbox release answers");
         if std::env::var("TB_QA_UPDATES").as_deref() == Ok("pending") {
             let files = TL_DLLS_COMMON.into_iter().chain(TL_LOADERS);
             for name in files.chain([TL_TOML, TL_LAUNCHER]) {
@@ -184,6 +182,7 @@ pub fn run_from_env() -> bool {
     cx.update(|cx| {
         let downloads = backend::manifest::downloads();
         let mut launcher = Launcher::new(sandbox.paths.clone(), sandbox.store(), downloads);
+        launcher.update = Updater::with_work(Arc::new(releases()));
         if let Ok(plan) = std::env::var("TB_QA_DOWNLOAD") {
             launcher.download.stage(&plan);
         }
@@ -211,7 +210,7 @@ pub fn run_from_env() -> bool {
     let exclusion = std::env::var("TB_QA_EXCLUSION").ok();
     cx.update(|cx| {
         Launcher::handle(cx).update(cx, |launcher, cx| {
-            launcher.check_updates(false, cx);
+            launcher.check_updates(cx);
             if let Some(kind) = exclusion {
                 cx.emit(LiberatorEvent::Obstacle(match kind.as_str() {
                     "blocked" => Obstacle::Antivirus,

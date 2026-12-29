@@ -51,14 +51,8 @@ fn unpack(zip_path: &Path, part: &Path, bin: &Path) -> Result<()> {
     Ok(fs::rename(part, bin)?)
 }
 
-fn download(
-    paths: &Paths,
-    progress: Progress,
-    zip_path: &Path,
-    part: &Path,
-    bin: &Path,
-) -> Result<()> {
-    let (_, asset_url) = github_asset(paths, DD_API_URL, DD_ASSET)?;
+fn download(progress: Progress, zip_path: &Path, part: &Path, bin: &Path) -> Result<()> {
+    let (_, asset_url) = github_asset(DD_API_URL, DD_ASSET)?;
     fetch_to(&asset_url, zip_path, progress, None)?;
     unpack(zip_path, part, bin)
 }
@@ -70,7 +64,7 @@ pub fn ensure_depotdownloader(paths: &Paths, progress: Progress, force: bool) ->
     }
     let part = bin.with_added_extension("part");
     let zip_path = paths.dd_zip();
-    let outcome = download(paths, progress, &zip_path, &part, &bin)
+    let outcome = download(progress, &zip_path, &part, &bin)
         .map_err(|error| download_error("DepotDownloader download failed", error));
     let _ = fs::remove_file(&part);
     let _ = fs::remove_file(&zip_path);
@@ -217,7 +211,7 @@ pub fn logged_on(line: &str) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fault {
-    RateLimited(String),
+    RateLimited,
     FilesMissing,
     Message(String),
 }
@@ -225,7 +219,7 @@ pub enum Fault {
 impl From<anyhow::Error> for Fault {
     fn from(error: anyhow::Error) -> Self {
         if error.is::<RateLimitError>() {
-            Self::RateLimited(error.to_string())
+            Self::RateLimited
         } else if error.is::<HmFilesRemovedError>() {
             Self::FilesMissing
         } else {
@@ -426,8 +420,8 @@ mod tests {
         cursor.into_inner()
     }
 
-    fn seeded(paths: &Paths, asset_url: &str) {
-        seed(paths, DD_API_URL, &[(DD_ASSET, asset_url)]);
+    fn seeded(asset_url: &str) {
+        seed(DD_API_URL, &[(DD_ASSET, asset_url)]);
     }
 
     fn part(paths: &Paths) -> PathBuf {
@@ -507,16 +501,8 @@ mod tests {
 
     #[test]
     fn errors_are_sorted_into_rate_limit_missing_files_and_text() {
-        let limited = anyhow::Error::from(RateLimitError { minutes: 2 });
-        assert_eq!(
-            Fault::from(limited),
-            Fault::RateLimited("GitHub rate limit reached, try again in 2 minutes".to_owned())
-        );
-        let later = download_error("ignored", RateLimitError { minutes: 0 }.into());
-        assert_eq!(
-            Fault::from(later),
-            Fault::RateLimited("GitHub rate limit reached, try again later".to_owned())
-        );
+        let limited = download_error("ignored", RateLimitError.into());
+        assert_eq!(Fault::from(limited), Fault::RateLimited);
         assert_eq!(
             Fault::from(anyhow::Error::from(HmFilesRemovedError)),
             Fault::FilesMissing
@@ -725,7 +711,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(&dir);
         let server = Server::start(|_| Reply::new(200, archive(&["README.md", DD_MEMBER])));
-        seeded(&paths, &server.url("/assets/1"));
+        seeded(&server.url("/assets/1"));
+        fs::create_dir_all(paths.bin_dir()).unwrap();
         fs::write(part(&paths), "stale").unwrap();
         let bin = ensure_depotdownloader(&paths, None, false).unwrap();
         assert_eq!(bin, paths.dd_bin());
@@ -739,7 +726,7 @@ mod tests {
             let mode = fs::metadata(&bin).unwrap().permissions().mode();
             assert_eq!(mode & 0o111, 0o111);
         }
-        assert_eq!(names(&paths.bin_dir()), [DD_MEMBER, "api_cache.json"]);
+        assert_eq!(names(&paths.bin_dir()), [DD_MEMBER]);
         assert_eq!(server.paths(), ["/assets/1"]);
         fs::write(&bin, "edited").unwrap();
         ensure_depotdownloader(&paths, None, false).unwrap();
@@ -750,7 +737,7 @@ mod tests {
             fs::read_to_string(&bin).unwrap(),
             format!("binary {DD_MEMBER}")
         );
-        assert_eq!(names(&paths.bin_dir()), [DD_MEMBER, "api_cache.json"]);
+        assert_eq!(names(&paths.bin_dir()), [DD_MEMBER]);
         assert_eq!(server.paths().len(), 2);
         assert!(take_recorded().is_empty());
     }
@@ -768,11 +755,11 @@ mod tests {
         fs::create_dir_all(paths.bin_dir()).unwrap();
         fs::write(paths.dd_bin(), "old").unwrap();
         let attempt = |path: &str| {
-            seeded(&paths, &server.url(path));
+            seeded(&server.url(path));
             fs::write(part(&paths), "stale").unwrap();
             fs::write(paths.dd_zip(), "stale").unwrap();
             let error = ensure_depotdownloader(&paths, None, true).unwrap_err();
-            assert_eq!(names(&paths.bin_dir()), [DD_MEMBER, "api_cache.json"]);
+            assert_eq!(names(&paths.bin_dir()), [DD_MEMBER]);
             assert_eq!(fs::read_to_string(paths.dd_bin()).unwrap(), "old");
             error
         };
@@ -793,10 +780,7 @@ mod tests {
         assert_eq!(take_recorded().len(), 1);
         let limited = attempt("/limited");
         assert!(limited.is::<RateLimitError>());
-        assert_eq!(
-            limited.to_string(),
-            "GitHub rate limit reached, try again in 2 minutes"
-        );
+        assert_eq!(limited.to_string(), "GitHub rate limit reached");
         assert!(take_recorded().is_empty());
         assert_eq!(
             attempt("/broken").to_string(),

@@ -78,7 +78,7 @@ pub enum DownloadEvent {
         key: String,
         error: Option<SharedString>,
     },
-    RateLimited(SharedString),
+    RateLimited,
     HmArchivePicked(bool),
     FilesMissing {
         key: String,
@@ -1663,7 +1663,7 @@ impl Launcher {
     fn run_prepared(&mut self, result: Result<(), Fault>, cx: &mut Context<Self>) {
         let cancelled = self.download.cancelled;
         if let Err(fault) = result {
-            let limited = matches!(fault, Fault::RateLimited(_));
+            let limited = fault == Fault::RateLimited;
             if limited || !cancelled {
                 self.run_fault(fault, cx);
             }
@@ -1852,9 +1852,9 @@ impl Launcher {
     fn run_fault(&mut self, fault: Fault, cx: &mut Context<Self>) {
         let download = &mut self.download;
         match fault {
-            Fault::RateLimited(message) => {
+            Fault::RateLimited => {
                 download.rate_limited = true;
-                cx.emit(DownloadEvent::RateLimited(message.into()));
+                cx.emit(DownloadEvent::RateLimited);
             }
             Fault::FilesMissing => {
                 if let Some(active) = &download.active {
@@ -1938,7 +1938,6 @@ mod tests {
     const BLOOD: &str = "Y9S2_NewBlood";
     const BLOOD_HM: &str = "Y9S2_HeatedMetal";
     const ACCOUNT: &str = "steam_account = 'ash'\n";
-    const LIMIT: &str = "GitHub rate limit reached, try again in 2 minutes";
     const QR_BLOCK: &str = "Use the Steam Mobile App to sign in with this QR code:\n██  \n  ██\n";
     const QR_DONE: &str =
         "Success! Next time you can login with -username ash -remember-password instead of -qr.\n";
@@ -2898,12 +2897,12 @@ mod tests {
     #[gpui::test]
     fn a_rate_limit_while_preparing_pauses_the_queue(cx: &mut TestAppContext) {
         let rig = rig(cx, ACCOUNT, |lib, _| install(lib, BLOOD));
-        *rig.host.fetch.lock().unwrap() = Some(Fault::RateLimited(LIMIT.to_owned()));
+        *rig.host.fetch.lock().unwrap() = Some(Fault::RateLimited);
         rig.enqueue(cx, VANILLA, false, "");
         assert_eq!(
             rig.seen(),
             [
-                DownloadEvent::RateLimited(LIMIT.into()),
+                DownloadEvent::RateLimited,
                 done(VANILLA, Outcome::Cancelled)
             ]
         );
@@ -2917,29 +2916,23 @@ mod tests {
         rig.act(cx, |it, cx| it.cancel_download(cx));
         assert_eq!(rig.seen(), [done(VANILLA, Outcome::Cancelled)]);
 
-        *rig.host.fetch.lock().unwrap() = Some(Fault::RateLimited(LIMIT.to_owned()));
+        *rig.host.fetch.lock().unwrap() = Some(Fault::RateLimited);
         rig.act(cx, |it, cx| it.verify(BLOOD, false, cx));
         assert_eq!(
             rig.seen(),
-            [
-                DownloadEvent::RateLimited(LIMIT.into()),
-                done(BLOOD, Outcome::Cancelled)
-            ]
+            [DownloadEvent::RateLimited, done(BLOOD, Outcome::Cancelled)]
         );
         assert_eq!((rig.state(cx), rig.active(cx)), (State::Idle, None));
         assert!(!rig.store().queue_paused());
 
-        *rig.host.fetch.lock().unwrap() = Some(Fault::RateLimited(LIMIT.to_owned()));
+        *rig.host.fetch.lock().unwrap() = Some(Fault::RateLimited);
         rig.act(cx, |it, cx| {
             it.verify(BLOOD, false, cx);
             it.cancel_download(cx);
         });
         assert_eq!(
             rig.seen(),
-            [
-                DownloadEvent::RateLimited(LIMIT.into()),
-                done(BLOOD, Outcome::Cancelled)
-            ]
+            [DownloadEvent::RateLimited, done(BLOOD, Outcome::Cancelled)]
         );
         assert_eq!((rig.state(cx), rig.active(cx)), (State::Idle, None));
         assert!(!rig.store().queue_paused());
@@ -3364,14 +3357,11 @@ mod tests {
         assert_eq!(rig.seen(), [missing, done(SHADOW, Outcome::Failed)]);
         assert_eq!(rig.state(cx), State::Failed);
 
-        *rig.host.hm.lock().unwrap() = Some(Fault::RateLimited(LIMIT.to_owned()));
+        *rig.host.hm.lock().unwrap() = Some(Fault::RateLimited);
         restore(cx, SHADOW);
         assert_eq!(
             rig.seen(),
-            [
-                DownloadEvent::RateLimited(LIMIT.into()),
-                done(SHADOW, Outcome::Failed)
-            ]
+            [DownloadEvent::RateLimited, done(SHADOW, Outcome::Failed)]
         );
         assert_eq!(rig.state(cx), State::Failed);
         assert!(!rig.store().queue_paused());

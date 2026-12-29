@@ -1,3 +1,4 @@
+use backend::github::RateLimitError;
 use gpui::{App, Entity, EventEmitter, SharedString, Subscription};
 
 use crate::model::Launcher;
@@ -71,7 +72,7 @@ fn downloaded(event: &DownloadEvent) -> Option<Notice> {
             ..
         }
         | DownloadEvent::Error(message) => plain(message.clone()),
-        DownloadEvent::RateLimited(message) => Some((message.clone(), Some(RATE_LIMIT))),
+        DownloadEvent::RateLimited => Some((RateLimitError.to_string().into(), Some(RATE_LIMIT))),
         _ => None,
     }
 }
@@ -182,10 +183,9 @@ mod tests {
             text("Nothing to remove")
         );
         assert_eq!(shown(downloaded(&removed(None))), None);
-        let limit = "GitHub rate limit reached, try again in 2 minutes";
         assert_eq!(
-            shown(downloaded(&DownloadEvent::RateLimited(limit.into()))),
-            Some((limit.to_owned(), Some("rate-limit")))
+            shown(downloaded(&DownloadEvent::RateLimited)),
+            Some(("GitHub rate limit reached".to_owned(), Some("rate-limit")))
         );
         let silent = [
             DownloadEvent::LoginRequired(Some(LoginKind::Account)),

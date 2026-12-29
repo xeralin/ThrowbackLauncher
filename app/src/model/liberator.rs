@@ -1555,7 +1555,7 @@ mod tests {
     #[gpui::test]
     fn restore_fetches_the_file_again_and_reports_a_failure(cx: &mut TestAppContext) {
         let stage = Stage::new(cx, "[settings]\n");
-        let failure = "GitHub rate limit reached, try again in 3 minutes";
+        let failure = "GitHub rate limit reached";
         *stage.host.fetch_error.lock().unwrap() = Some(failure.to_owned());
         stage.show(cx, &[KEY]);
         stage.launcher.update(cx, |launcher, cx| {

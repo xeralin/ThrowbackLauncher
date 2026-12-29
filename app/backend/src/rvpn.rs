@@ -705,7 +705,6 @@ mod host {
     ) -> Result<()> {
         fs::create_dir_all(paths.bin_dir())?;
         let (_, asset_url) = github_asset(
-            paths,
             &format!("https://api.github.com/repos/Kron4ek/Wine-Builds/releases/tags/{WINE_TAG}"),
             "staging-amd64-wow64.tar.xz",
         )?;
@@ -1506,10 +1505,9 @@ exec sleep 600"#;
                 .url(&format!("/{WINE_ROOT}.tar.xz"))
         }
 
-        fn seed_release(paths: &Paths, asset_url: &str) {
+        fn seed_release(asset_url: &str) {
             assert_eq!(WINE_TAG, "11.21");
             seed(
-                paths,
                 "https://api.github.com/repos/Kron4ek/Wine-Builds/releases/tags/11.21",
                 &[
                     ("wine-11.21-amd64.tar.xz", "http://127.0.0.1:9/other"),
@@ -2251,7 +2249,7 @@ exec sleep 600"#;
         fn wine_is_fetched_unpacked_and_moved_into_place() {
             let dir = tempfile::tempdir().unwrap();
             let paths = paths(dir.path());
-            seed_release(&paths, &serve(hex(WINE_TAR_XZ)));
+            seed_release(&serve(hex(WINE_TAR_XZ)));
             fs::create_dir_all(paths.bin_dir().join(".wine.tmp").join("stale")).unwrap();
             fs::create_dir_all(paths.wine_dir().join("broken")).unwrap();
             ensure_wine(&paths, &|| false).unwrap();
@@ -2268,7 +2266,7 @@ exec sleep 600"#;
                 .map(|entry| entry.unwrap().file_name())
                 .collect();
             left.sort();
-            assert_eq!(left, ["api_cache.json", "wine"]);
+            assert_eq!(left, ["wine"]);
 
             ensure_wine(&paths, &|| panic!("nothing to fetch")).unwrap();
         }
@@ -2281,7 +2279,7 @@ exec sleep 600"#;
             ] {
                 let dir = tempfile::tempdir().unwrap();
                 let paths = paths(dir.path());
-                seed_release(&paths, &serve(hex(WINE_TAR_XZ)));
+                seed_release(&serve(hex(WINE_TAR_XZ)));
                 let loader = paths.wine_dir().join("bin").join("wine");
                 fs::create_dir_all(loader.parent().unwrap()).unwrap();
                 fs::write(&loader, old).unwrap();
@@ -2299,10 +2297,10 @@ exec sleep 600"#;
             ] {
                 let dir = tempfile::tempdir().unwrap();
                 let paths = paths(dir.path());
-                seed_release(&paths, &serve(body));
+                seed_release(&serve(body));
                 let error = ensure_wine(&paths, &|| false).unwrap_err();
                 assert_eq!(error.to_string(), message);
-                assert_eq!(fs::read_dir(paths.bin_dir()).unwrap().count(), 1);
+                assert_eq!(fs::read_dir(paths.bin_dir()).unwrap().count(), 0);
             }
         }
 
@@ -2310,10 +2308,10 @@ exec sleep 600"#;
         fn cancelled_wine_downloads_stay_silent() {
             let dir = tempfile::tempdir().unwrap();
             let paths = paths(dir.path());
-            seed_release(&paths, &serve(hex(WINE_TAR_XZ)));
+            seed_release(&serve(hex(WINE_TAR_XZ)));
             let error = ensure_wine(&paths, &|| true).unwrap_err();
             assert!(error.is::<CancelledError>());
-            assert_eq!(fs::read_dir(paths.bin_dir()).unwrap().count(), 1);
+            assert_eq!(fs::read_dir(paths.bin_dir()).unwrap().count(), 0);
         }
 
         #[test]

@@ -18,7 +18,7 @@ pub enum UpdateEvent {
 impl EventEmitter<UpdateEvent> for Launcher {}
 
 pub(crate) trait Work: Send + Sync {
-    fn available(&self, install: &Install, force: bool) -> Check;
+    fn available(&self, install: &Install) -> Check;
 
     fn apply(
         &self,
@@ -33,8 +33,8 @@ pub(crate) trait Work: Send + Sync {
 struct Live;
 
 impl Work for Live {
-    fn available(&self, install: &Install, force: bool) -> Check {
-        update::available(install, force)
+    fn available(&self, install: &Install) -> Check {
+        update::check(install, Component::releases)
     }
 
     fn apply(
@@ -50,6 +50,25 @@ impl Work for Live {
     fn relaunch(&self, paths: &Paths) {
         update::relaunch(paths);
     }
+}
+
+#[cfg(any(test, feature = "qa"))]
+pub struct Listings(pub serde_json::Value);
+
+#[cfg(any(test, feature = "qa"))]
+impl Work for Listings {
+    fn available(&self, install: &Install) -> Check {
+        update::check(install, |component| {
+            let listed = self.0[component.repository()].clone();
+            Ok(serde_json::from_value(listed)?)
+        })
+    }
+
+    fn apply(&self, _: &Install, component: Component, _: &dyn Fn(f64)) -> Result<(), String> {
+        Err(format!("{} download failed", component.name()))
+    }
+
+    fn relaunch(&self, _: &Paths) {}
 }
 
 pub struct Updater {
@@ -124,14 +143,14 @@ fn install(launcher: &Launcher) -> Install {
 }
 
 impl Launcher {
-    pub fn check_updates(&mut self, force: bool, cx: &mut Context<Self>) {
+    pub fn check_updates(&mut self, cx: &mut Context<Self>) {
         if self.update.busy() || self.update.checking {
             return;
         }
         self.update.checking = true;
         cx.notify();
         let (work, install) = (self.update.work.clone(), install(self));
-        let check = cx.background_spawn(async move { work.available(&install, force) });
+        let check = cx.background_spawn(async move { work.available(&install) });
         cx.spawn(async move |this, cx| {
             let check = check.await;
             this.update(cx, |this, cx| {
@@ -235,7 +254,7 @@ impl Launcher {
         }
         self.update.applying = None;
         self.start_next(cx);
-        self.check_updates(false, cx);
+        self.check_updates(cx);
         cx.emit(UpdateEvent::Done(
             component,
             outcome.map_err(SharedString::from),
@@ -243,8 +262,9 @@ impl Launcher {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "qa"))]
 impl Updater {
+    #[cfg(test)]
     pub fn busy_now() -> Self {
         Self {
             applying: Some(Component::SevenZip),
@@ -295,9 +315,9 @@ mod tests {
     }
 
     impl Work for Script {
-        fn available(&self, install: &Install, force: bool) -> Check {
+        fn available(&self, install: &Install) -> Check {
             self.call(format!(
-                "check force={force} user={} libraries={}",
+                "check user={} libraries={}",
                 install.username,
                 install.libraries.len()
             ));
@@ -407,9 +427,9 @@ mod tests {
             }
         }
 
-        fn check(&self, force: bool, cx: &mut TestAppContext) {
+        fn check(&self, cx: &mut TestAppContext) {
             self.launcher
-                .update(cx, |launcher, cx| launcher.check_updates(force, cx));
+                .update(cx, |launcher, cx| launcher.check_updates(cx));
         }
 
         fn apply(&self, component: Component, cx: &mut TestAppContext) {
@@ -424,7 +444,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push_back(result(pending, None));
-            self.check(false, cx);
+            self.check(cx);
             cx.run_until_parked();
             self.seen();
             self.calls();
@@ -458,18 +478,18 @@ mod tests {
     fn a_check_runs_alone_and_lists_what_it_found(cx: &mut TestAppContext) {
         let bench = Bench::new(cx);
         bench.answer(result(vec![found(Component::SevenZip)], None));
-        bench.check(false, cx);
-        bench.check(true, cx);
+        bench.check(cx);
+        bench.check(cx);
         assert_eq!(bench.state(cx), "checking [] None");
         assert!(bench.calls().is_empty());
         cx.run_until_parked();
         assert_eq!(bench.seen(), ["checking [] None", "idle [\"7z\"] None"]);
-        assert_eq!(bench.calls(), ["check force=false user=Ash libraries=1"]);
+        assert_eq!(bench.calls(), ["check user=Ash libraries=1"]);
 
-        bench.check(true, cx);
+        bench.check(cx);
         cx.run_until_parked();
         assert_eq!(bench.seen(), ["checking [\"7z\"] None", "idle [] None"]);
-        assert_eq!(bench.calls(), ["check force=true user=Ash libraries=1"]);
+        assert_eq!(bench.calls(), ["check user=Ash libraries=1"]);
     }
 
     #[gpui::test]
@@ -478,21 +498,20 @@ mod tests {
         bench.list(&[Component::SevenZip], cx);
 
         bench.answer(result(Vec::new(), Some(Failure::Error)));
-        bench.check(false, cx);
+        bench.check(cx);
         cx.run_until_parked();
         assert_eq!(bench.state(cx), "idle [\"7z\"] Some(Error)");
 
-        let limit = Failure::RateLimit("GitHub rate limit reached, try again later".to_owned());
-        bench.answer(result(vec![found(Component::ThrowbackLoader)], Some(limit)));
-        bench.check(false, cx);
+        let pending = vec![found(Component::ThrowbackLoader)];
+        bench.answer(result(pending, Some(Failure::RateLimit)));
+        bench.check(cx);
         cx.run_until_parked();
         assert_eq!(
             bench.state(cx),
-            "idle [\"ThrowbackLoader\"] \
-             Some(RateLimit(\"GitHub rate limit reached, try again later\"))"
+            "idle [\"ThrowbackLoader\"] Some(RateLimit)"
         );
 
-        bench.check(false, cx);
+        bench.check(cx);
         cx.run_until_parked();
         assert_eq!(bench.state(cx), "idle [] None");
     }
@@ -517,7 +536,7 @@ mod tests {
             history: first.clone(),
             ..Check::default()
         });
-        bench.check(false, cx);
+        bench.check(cx);
         cx.run_until_parked();
         assert_eq!(history(cx), first);
 
@@ -526,7 +545,7 @@ mod tests {
             history: vec![(Component::Launcher, Vec::new())],
             ..Check::default()
         });
-        bench.check(true, cx);
+        bench.check(cx);
         cx.run_until_parked();
         assert_eq!(history(cx), first);
 
@@ -538,7 +557,7 @@ mod tests {
             history: newer.clone(),
             ..Check::default()
         });
-        bench.check(false, cx);
+        bench.check(cx);
         cx.run_until_parked();
         assert_eq!(history(cx), newer);
     }
@@ -554,10 +573,10 @@ mod tests {
         bench.list(&[Component::SevenZip, Component::ThrowbackLoader], cx);
         bench.apply(Component::HeatedMetal, cx);
 
-        bench.check(false, cx);
+        bench.check(cx);
         bench.apply(Component::SevenZip, cx);
         cx.run_until_parked();
-        assert_eq!(bench.calls(), ["check force=false user=Ash libraries=1"]);
+        assert_eq!(bench.calls(), ["check user=Ash libraries=1"]);
         assert_eq!(
             bench.seen(),
             [
@@ -570,7 +589,7 @@ mod tests {
         bench.outcome(&[], Ok(()));
         bench.apply(Component::SevenZip, cx);
         bench.apply(Component::ThrowbackLoader, cx);
-        bench.check(true, cx);
+        bench.check(cx);
         assert_eq!(
             bench.state(cx),
             "applying 7z 0% [\"7z\", \"ThrowbackLoader\"] None"
@@ -581,10 +600,7 @@ mod tests {
                 .read_with(cx, |launcher, _| launcher.update.busy())
         );
         cx.run_until_parked();
-        assert_eq!(
-            bench.calls(),
-            ["apply 7z", "check force=false user=Ash libraries=1"]
-        );
+        assert_eq!(bench.calls(), ["apply 7z", "check user=Ash libraries=1"]);
     }
 
     #[gpui::test]
@@ -642,10 +658,7 @@ mod tests {
                 "idle [\"ThrowbackLoader\"] Some(Error)",
             ]
         );
-        assert_eq!(
-            bench.calls(),
-            ["apply 7z", "check force=false user=Ash libraries=1"]
-        );
+        assert_eq!(bench.calls(), ["apply 7z", "check user=Ash libraries=1"]);
     }
 
     #[gpui::test]
@@ -692,7 +705,7 @@ mod tests {
                 applying
             ]
         );
-        bench.check(true, cx);
+        bench.check(cx);
         bench.apply(Component::SevenZip, cx);
         cx.executor()
             .advance_clock(RESTART_DELAY - Duration::from_millis(1));
@@ -722,10 +735,7 @@ mod tests {
         );
         assert_eq!(
             bench.calls(),
-            [
-                "apply Throwback Launcher",
-                "check force=false user=Ash libraries=1"
-            ]
+            ["apply Throwback Launcher", "check user=Ash libraries=1"]
         );
     }
 

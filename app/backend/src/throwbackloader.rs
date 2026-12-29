@@ -58,14 +58,8 @@ pub fn tl_version(paths: &Paths) -> Option<String> {
     tl_folder_version(&paths.tl_dir())
 }
 
-fn download(
-    paths: &Paths,
-    progress: Progress,
-    folder: &Path,
-    zip_path: &Path,
-    tmp_dir: &Path,
-) -> Result<()> {
-    let (_, asset_url) = github_asset(paths, TL_API_URL, TL_ASSET)?;
+fn download(progress: Progress, folder: &Path, zip_path: &Path, tmp_dir: &Path) -> Result<()> {
+    let (_, asset_url) = github_asset(TL_API_URL, TL_ASSET)?;
     fetch_to(&asset_url, zip_path, progress, None)?;
     let _ = fs::remove_dir_all(tmp_dir);
     extract(zip_path, folder, tmp_dir)
@@ -91,7 +85,7 @@ pub fn ensure_tl(paths: &Paths, progress: Progress, force: bool) -> Result<()> {
     }
     let zip_path = folder.join("tl.zip");
     let tmp_dir = folder.join(".tl.tmp");
-    let outcome = download(paths, progress, &folder, &zip_path, &tmp_dir)
+    let outcome = download(progress, &folder, &zip_path, &tmp_dir)
         .map_err(|error| download_error("ThrowbackLoader download failed", error));
     let _ = fs::remove_file(&zip_path);
     let _ = fs::remove_dir_all(&tmp_dir);
@@ -440,7 +434,7 @@ mod tests {
         let server =
             Server::start(|_| Reply::new(200, archive(extract_names().chain(["README.md"]))));
         let asset_url = server.url("/assets/1");
-        seed(&paths, TL_API_URL, &[("ThrowbackLoader.zip", &asset_url)]);
+        seed(TL_API_URL, &[("ThrowbackLoader.zip", &asset_url)]);
         fs::create_dir_all(folder.join(".tl.tmp").join(TL_TOML)).unwrap();
         fs::write(folder.join(".tl.tmp").join("stale"), "").unwrap();
         fs::write(folder.join(TL_LAUNCHER), "old").unwrap();
@@ -477,7 +471,7 @@ mod tests {
         cache(&paths);
         let attempt = |path: &str| {
             let asset_url = server.url(path);
-            seed(&paths, TL_API_URL, &[("ThrowbackLoader.zip", &asset_url)]);
+            seed(TL_API_URL, &[("ThrowbackLoader.zip", &asset_url)]);
             fs::write(folder.join("tl.zip"), "stale").unwrap();
             fs::create_dir_all(folder.join(".tl.tmp").join("stale")).unwrap();
             let error = ensure_tl(&paths, None, true).unwrap_err();
@@ -496,10 +490,7 @@ mod tests {
         );
         let limited = attempt("/limited");
         assert!(limited.is::<RateLimitError>());
-        assert_eq!(
-            limited.to_string(),
-            "GitHub rate limit reached, try again in 2 minutes"
-        );
+        assert_eq!(limited.to_string(), "GitHub rate limit reached");
         assert!(take_recorded().is_empty());
         assert_eq!(
             attempt("/broken").to_string(),

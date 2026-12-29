@@ -28,7 +28,7 @@ pub fn ensure_liberator(paths: &Paths) -> Result<PathBuf> {
     let bin = paths.liberator_bin();
     if !liberator_ready(paths) {
         let fetch = || -> Result<()> {
-            let (_, url) = github_asset(paths, &release_url(), LIBERATOR_NAME)?;
+            let (_, url) = github_asset(&release_url(), LIBERATOR_NAME)?;
             fetch_to(&url, &bin, None, None)?;
             Ok(remove_if_present(&bin.with_extension("version"))?)
         };
@@ -56,11 +56,7 @@ mod tests {
     fn the_file_of_this_version_is_fetched_once() {
         let (_dir, paths) = paths();
         let server = Server::start(|_| Reply::new(200, versioned_exe(VERSION)));
-        seed(
-            &paths,
-            &release_url(),
-            &[(LIBERATOR_NAME, &server.url("/file"))],
-        );
+        seed(&release_url(), &[(LIBERATOR_NAME, &server.url("/file"))]);
         assert!(!liberator_ready(&paths));
 
         let bin = ensure_liberator(&paths).unwrap();
@@ -96,12 +92,9 @@ mod tests {
     fn a_file_of_another_version_is_replaced_and_the_old_version_file_goes() {
         let (_dir, paths) = paths();
         let server = Server::start(|_| Reply::new(200, versioned_exe(VERSION)));
-        seed(
-            &paths,
-            &release_url(),
-            &[(LIBERATOR_NAME, &server.url("/file"))],
-        );
+        seed(&release_url(), &[(LIBERATOR_NAME, &server.url("/file"))]);
         let leftover = paths.liberator_bin().with_extension("version");
+        fs::create_dir_all(paths.bin_dir()).unwrap();
         fs::write(paths.liberator_bin(), versioned_exe("0.0.1")).unwrap();
         fs::write(&leftover, VERSION).unwrap();
         assert!(!liberator_ready(&paths));
@@ -119,11 +112,8 @@ mod tests {
     fn a_failed_download_keeps_the_old_file_and_names_the_failure() {
         let (_dir, paths) = paths();
         let server = Server::start(|_| Reply::new(404, ""));
-        seed(
-            &paths,
-            &release_url(),
-            &[(LIBERATOR_NAME, &server.url("/gone"))],
-        );
+        seed(&release_url(), &[(LIBERATOR_NAME, &server.url("/gone"))]);
+        fs::create_dir_all(paths.bin_dir()).unwrap();
         fs::write(paths.liberator_bin(), "old").unwrap();
 
         let error = ensure_liberator(&paths).unwrap_err();

@@ -133,7 +133,7 @@ fn start(cx: &mut App) {
                     ui::toast::show(warning.to_owned(), None, cx);
                 }
                 launcher.announce_update_outcome(cx);
-                launcher.check_updates(false, cx);
+                launcher.check_updates(cx);
                 launcher.prepare_liberator(cx);
             });
         });
@@ -205,6 +205,7 @@ fn main() {
         return;
     };
     let _ = std::fs::create_dir_all(paths.default_downloads_dir());
+    let _ = std::fs::remove_file(paths.bin_dir().join("api_cache.json"));
     let store = match Settings::load(&paths) {
         Ok(store) => store,
         Err(error) => failure::show(error.to_string()),

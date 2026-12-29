@@ -4,7 +4,6 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -28,8 +27,6 @@ const ARCHIVE_PREFIX: &str = "HeatedMetal-";
 const PICKED_ARCHIVE: &str = "Unstable.7z";
 const EXTRACTION_FAILED: &str = "Heated Metal extraction failed";
 
-static LATEST_RELEASE: Mutex<Option<(String, String)>> = Mutex::new(None);
-
 #[derive(Debug)]
 pub struct HmFilesRemovedError;
 
@@ -48,38 +45,20 @@ fn default_args(folder: &Path) -> Option<PathBuf> {
         .find(|file| file.exists())
 }
 
-fn latest_release() -> MutexGuard<'static, Option<(String, String)>> {
-    LATEST_RELEASE
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
-
-pub fn clear_release_cache() {
-    *latest_release() = None;
-}
-
-pub fn resolve_hm_release(paths: &Paths, hm_version: &str) -> Result<(String, String)> {
-    let latest = hm_version == HM_LATEST;
-    if latest && let Some(release) = latest_release().clone() {
-        return Ok(release);
-    }
-    let api_url = if latest {
+fn resolve_hm_release(hm_version: &str) -> Result<(String, String)> {
+    let api_url = if hm_version == HM_LATEST {
         HM_API_URL.to_owned()
     } else {
         format!("https://api.github.com/repos/DataCluster0/HeatedMetal/releases/tags/{hm_version}")
     };
-    let release = github_asset(paths, &api_url, HM_ASSET)
-        .map_err(|error| download_error("Heated Metal release lookup failed", error))?;
-    if latest {
-        *latest_release() = Some(release.clone());
-    }
-    Ok(release)
+    github_asset(&api_url, HM_ASSET)
+        .map_err(|error| download_error("Heated Metal release lookup failed", error))
 }
 
 pub fn ensure_7z(paths: &Paths, progress: Progress, force: bool) -> Result<PathBuf> {
     let bin = paths.sevenz_bin();
     if force || !bin.exists() {
-        github_asset(paths, SEVENZ_API_URL, SEVENZ_ASSET)
+        github_asset(SEVENZ_API_URL, SEVENZ_ASSET)
             .and_then(|(_, asset_url)| install_7z(&asset_url, &bin, progress))
             .map_err(|error| download_error("7z download failed", error))?;
     }
@@ -213,7 +192,7 @@ pub fn cache_hm_archive(paths: &Paths, archive: &Path) -> Result<PathBuf> {
 }
 
 fn release_archive(paths: &Paths, release: &str, progress: Progress) -> Result<(String, PathBuf)> {
-    let (tag, asset_url) = resolve_hm_release(paths, release)?;
+    let (tag, asset_url) = resolve_hm_release(release)?;
     let bin_dir = paths.bin_dir();
     let archive = bin_dir.join(format!("{ARCHIVE_PREFIX}{tag}.7z"));
     if !archive.exists() {
@@ -667,36 +646,16 @@ mod tests {
     }
 
     #[test]
-    fn the_latest_release_is_remembered_until_the_cache_is_cleared() {
-        let dir = tempfile::tempdir().unwrap();
-        let paths = paths(&dir);
-        let release = |url: &str| ("v1".to_owned(), url.to_owned());
-        seed(&paths, HM_API_URL, &[("HeatedMetal.7z", "http://host/a")]);
-        assert_eq!(
-            resolve_hm_release(&paths, HM_LATEST).unwrap(),
-            release("http://host/a")
-        );
-        seed(&paths, HM_API_URL, &[("HeatedMetal.7z", "http://host/b")]);
-        assert_eq!(
-            resolve_hm_release(&paths, HM_LATEST).unwrap(),
-            release("http://host/a")
-        );
-        clear_release_cache();
-        assert_eq!(
-            resolve_hm_release(&paths, HM_LATEST).unwrap(),
-            release("http://host/b")
-        );
-
-        seed(&paths, TAG_URL, &[("HeatedMetal.7z", "http://host/c")]);
-        assert_eq!(
-            resolve_hm_release(&paths, "0.2.3").unwrap(),
-            release("http://host/c")
-        );
-        seed(&paths, TAG_URL, &[("HeatedMetal.7z", "http://host/d")]);
-        assert_eq!(
-            resolve_hm_release(&paths, "0.2.3").unwrap(),
-            release("http://host/d")
-        );
+    fn a_release_is_looked_up_anew_each_time() {
+        for (version, api_url) in [(HM_LATEST, HM_API_URL), ("0.2.3", TAG_URL)] {
+            for url in ["http://host/a", "http://host/b"] {
+                seed(api_url, &[("HeatedMetal.7z", url)]);
+                assert_eq!(
+                    resolve_hm_release(version).unwrap(),
+                    ("v1".to_owned(), url.to_owned())
+                );
+            }
+        }
         assert!(take_recorded().is_empty());
     }
 
@@ -704,7 +663,7 @@ mod tests {
     mod with_7z {
         use std::io::ErrorKind;
         use std::os::unix::fs::PermissionsExt;
-        use std::sync::Arc;
+        use std::sync::{Arc, Mutex};
         use std::thread;
 
         use super::*;
@@ -924,7 +883,7 @@ printf 'nested dll' > "$out/Release/HeatedMetal/HeatedMetal.dll""##;
             let (_dir, paths) = bench();
             let bin_dir = paths.bin_dir();
             let server = serve(200, "archive");
-            seed(&paths, TAG_URL, &[("HeatedMetal.7z", &server.url("/hm"))]);
+            seed(TAG_URL, &[("HeatedMetal.7z", &server.url("/hm"))]);
             for name in [
                 "HeatedMetal-0.1.0.7z",
                 "HeatedMetal-notes.txt",
@@ -947,7 +906,6 @@ printf 'nested dll' > "$out/Release/HeatedMetal/HeatedMetal.dll""##;
                     "HeatedMetal-notes.txt",
                     "HeatedMetal-v1.7z",
                     "Unstable.7z",
-                    "api_cache.json",
                 ]
             );
             release_archive(&paths, "0.2.3", Some(&report)).unwrap();
@@ -964,19 +922,12 @@ printf 'nested dll' > "$out/Release/HeatedMetal/HeatedMetal.dll""##;
                 "/limited" => Reply::rate_limit(),
                 _ => Reply::new(404, Vec::new()),
             });
-            seed(&paths, TAG_URL, &[("HeatedMetal.7z", &server.url("/gone"))]);
+            seed(TAG_URL, &[("HeatedMetal.7z", &server.url("/gone"))]);
             let error = release_archive(&paths, "0.2.3", None).unwrap_err();
             assert_eq!(error.to_string(), "Heated Metal download failed");
             assert_eq!(take_recorded().len(), 1);
-            assert_eq!(
-                names(&bin_dir),
-                ["7zz", "HeatedMetal-0.2.2.7z", "api_cache.json"]
-            );
-            seed(
-                &paths,
-                TAG_URL,
-                &[("HeatedMetal.7z", &server.url("/limited"))],
-            );
+            assert_eq!(names(&bin_dir), ["7zz", "HeatedMetal-0.2.2.7z"]);
+            seed(TAG_URL, &[("HeatedMetal.7z", &server.url("/limited"))]);
             let error = release_archive(&paths, "0.2.3", None).unwrap_err();
             assert!(error.is::<RateLimitError>());
             assert!(take_recorded().is_empty());
@@ -1013,7 +964,7 @@ printf 'nested dll' > "$out/Release/HeatedMetal/HeatedMetal.dll""##;
             let (dir, paths) = bench();
             loader(&paths);
             let server = serve(200, &script(LIST_NESTED, EXTRACT_NESTED));
-            seed(&paths, TAG_URL, &[("HeatedMetal.7z", &server.url("/hm"))]);
+            seed(TAG_URL, &[("HeatedMetal.7z", &server.url("/hm"))]);
             let target = dir.path().join("library").join("Y5S3_HeatedMetal");
             fs::create_dir_all(&target).unwrap();
             apply_hm(&paths, &target, "Ash", "0.2.3", None, None).unwrap();
@@ -1049,11 +1000,7 @@ printf 'nested dll' > "$out/Release/HeatedMetal/HeatedMetal.dll""##;
 
             write(&archive, script(LIST_MOD, EXTRACT_MOD));
             let server = Server::start(|_| Reply::rate_limit());
-            seed(
-                &paths,
-                TL_API_URL,
-                &[("ThrowbackLoader.zip", &server.url("/tl"))],
-            );
+            seed(TL_API_URL, &[("ThrowbackLoader.zip", &server.url("/tl"))]);
             let error = apply(Some(&archive)).unwrap_err();
             assert!(error.is::<RateLimitError>());
             assert!(names(&target).is_empty());
@@ -1080,9 +1027,9 @@ printf 'nested dll' > "$out/Release/HeatedMetal/HeatedMetal.dll""##;
         );
 
         #[cfg(target_os = "linux")]
-        fn seed_7z(paths: &Paths, server: &Server) {
+        fn seed_7z(server: &Server) {
             let asset = format!("7z2600-{SEVENZ_ASSET}");
-            seed(paths, SEVENZ_API_URL, &[(&asset, &server.url("/7z"))]);
+            seed(SEVENZ_API_URL, &[(&asset, &server.url("/7z"))]);
         }
 
         #[cfg(target_os = "linux")]
@@ -1095,13 +1042,13 @@ printf 'nested dll' > "$out/Release/HeatedMetal/HeatedMetal.dll""##;
                 .map(|at| u8::from_str_radix(&SEVENZ_TAR_XZ[at..at + 2], 16).unwrap())
                 .collect();
             let server = Server::start(move |_| Reply::new(200, tarxz.clone()));
-            seed_7z(&paths, &server);
+            seed_7z(&server);
             let bin = ensure_7z(&paths, None, false).unwrap();
             assert_eq!(bin, paths.bin_dir().join("7zz"));
             assert_eq!(read(&bin), "#!/bin/sh\necho 7-Zip\n");
             let mode = fs::metadata(&bin).unwrap().permissions().mode();
             assert_eq!(mode & 0o111, 0o111);
-            assert_eq!(names(&paths.bin_dir()), ["7zz", "api_cache.json"]);
+            assert_eq!(names(&paths.bin_dir()), ["7zz"]);
 
             write(&bin, "mine");
             assert_eq!(ensure_7z(&paths, None, false).unwrap(), bin);
@@ -1119,16 +1066,16 @@ printf 'nested dll' > "$out/Release/HeatedMetal/HeatedMetal.dll""##;
             let paths = paths(&dir);
             write(&paths.sevenz_bin(), "old");
             for status in [200, 404] {
-                seed_7z(&paths, &serve(status, "not an archive"));
+                seed_7z(&serve(status, "not an archive"));
                 let error = ensure_7z(&paths, None, true).unwrap_err();
                 assert_eq!(error.to_string(), "7z download failed");
                 assert_eq!(read(&paths.sevenz_bin()), "old");
-                assert_eq!(names(&paths.bin_dir()), ["7zz", "api_cache.json"]);
+                assert_eq!(names(&paths.bin_dir()), ["7zz"]);
                 assert_eq!(take_recorded().len(), 1);
             }
 
             fs::remove_file(paths.sevenz_bin()).unwrap();
-            seed_7z(&paths, &Server::start(|_| Reply::rate_limit()));
+            seed_7z(&Server::start(|_| Reply::rate_limit()));
             let archive = dir.path().join("Unstable.7z");
             write(&archive, script(LIST_MOD, EXTRACT_MOD));
             let error = cache_hm_archive(&paths, &archive).unwrap_err();

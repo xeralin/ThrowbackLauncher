@@ -1296,7 +1296,6 @@ mod tests {
             bin.join("HeatedMetal-0.2.3.7z"),
         ];
         let kept = [
-            paths.api_cache_file(),
             paths.dd_zip(),
             paths.proton_dir().join("GE").join("proton"),
             paths.wine_dir().join("bin").join("wine"),

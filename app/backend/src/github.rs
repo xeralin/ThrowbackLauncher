@@ -1,34 +1,27 @@
-use std::collections::HashMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{Read, Seek, Write};
 use std::path::Path;
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::LazyLock;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use ureq::http::header::{ACCEPT, RANGE};
-use ureq::http::{HeaderMap, Response, StatusCode};
+use ureq::http::{Response, StatusCode};
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::typestate::WithoutBody;
 use ureq::{Agent, Body, Proxy, RequestBuilder};
 
-use crate::env::{Paths, remove_if_present, write_atomic};
 use crate::log::fail;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-
-const API_CACHE_TTL: Duration = Duration::from_secs(600);
 const ATTEMPTS: u32 = 3;
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 const CHUNK: usize = 65536;
 const PICTURE_LIMIT: u64 = 8 * 1024 * 1024;
-
-static CACHE_LOCK: Mutex<()> = Mutex::new(());
 
 static AGENT: LazyLock<Agent> = LazyLock::new(|| {
     #[allow(deprecated)]
@@ -60,36 +53,11 @@ impl fmt::Display for CancelledError {
 impl std::error::Error for CancelledError {}
 
 #[derive(Debug)]
-pub struct RateLimitError {
-    pub minutes: u64,
-}
-
-impl RateLimitError {
-    fn from_headers(headers: &HeaderMap) -> Self {
-        let seconds = |name: &str| -> f64 {
-            let text = headers.get(name).and_then(|value| value.to_str().ok());
-            text.and_then(|text| text.parse().ok()).unwrap_or_default()
-        };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0, |now| now.as_secs_f64());
-        let minutes = |seconds: f64| (seconds / 60.0).ceil() as u64;
-        let minutes = match minutes(seconds("x-ratelimit-reset") - now) {
-            0 => minutes(seconds("retry-after")),
-            wait => wait,
-        };
-        Self { minutes }
-    }
-}
+pub struct RateLimitError;
 
 impl fmt::Display for RateLimitError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("GitHub rate limit reached, try again ")?;
-        match self.minutes {
-            0 => formatter.write_str("later"),
-            1 => formatter.write_str("in 1 minute"),
-            minutes => write!(formatter, "in {minutes} minutes"),
-        }
+        formatter.write_str("GitHub rate limit reached")
     }
 }
 
@@ -100,12 +68,6 @@ pub(crate) fn download_error(message: &str, error: anyhow::Error) -> anyhow::Err
         return error;
     }
     anyhow!(fail(message, format!("{error:#}")))
-}
-
-#[derive(Deserialize, Serialize)]
-struct Entry {
-    fetched: SystemTime,
-    data: Value,
 }
 
 #[derive(Deserialize)]
@@ -139,7 +101,7 @@ fn send(request: RequestBuilder<WithoutBody>) -> Result<Response<Body>> {
         .is_some_and(|wait| !wait.is_empty());
     if status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::FORBIDDEN && (spent || wait)
     {
-        return Err(RateLimitError::from_headers(headers).into());
+        return Err(RateLimitError.into());
     }
     Err(ureq::Error::StatusCode(status.as_u16()).into())
 }
@@ -150,37 +112,6 @@ fn fetch(url: &str, range: Option<String>) -> Result<Response<Body>> {
         Some(range) => request.header(RANGE, range),
         None => request,
     })
-}
-
-fn guard() -> MutexGuard<'static, ()> {
-    CACHE_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn load(file: &Path) -> HashMap<String, Entry> {
-    fs::read(file)
-        .ok()
-        .and_then(|text| serde_json::from_slice(&text).ok())
-        .unwrap_or_default()
-}
-
-fn cached(file: &Path, api_url: &str) -> Option<Value> {
-    let _guard = guard();
-    let entry = load(file).remove(api_url)?;
-    let age = entry.fetched.elapsed().ok()?;
-    (age < API_CACHE_TTL).then_some(entry.data)
-}
-
-fn store(file: &Path, api_url: &str, data: Value) -> Result<()> {
-    let _guard = guard();
-    let mut cache = load(file);
-    let fetched = SystemTime::now();
-    cache.insert(api_url.to_owned(), Entry { fetched, data });
-    Ok(write_atomic(file, &serde_json::to_string(&cache)?)?)
-}
-
-pub fn invalidate_api_cache(paths: &Paths) -> Result<()> {
-    let _guard = guard();
-    Ok(remove_if_present(&paths.api_cache_file())?)
 }
 
 pub(crate) fn bytes(url: &str) -> Result<Vec<u8>> {
@@ -212,33 +143,20 @@ pub fn fetch_picture(url: &str) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn json<T: DeserializeOwned>(url: &str) -> Result<T> {
+    #[cfg(test)]
+    if let Some(answer) = testing::answer(url) {
+        return Ok(serde_json::from_value(answer)?);
+    }
     Ok(serde_json::from_slice(&bytes(url)?)?)
 }
 
-pub fn github_json<T: DeserializeOwned>(
-    paths: &Paths,
-    api_url: &str,
-    bypass_ttl: bool,
-) -> Result<T> {
-    let file = paths.api_cache_file();
-    if !bypass_ttl && let Some(data) = cached(&file, api_url) {
-        return Ok(serde_json::from_value(data)?);
-    }
-    let data: Value = json(api_url)?;
-    let parsed = T::deserialize(&data);
-    store(&file, api_url, data)?;
-    Ok(parsed?)
-}
-
-pub fn github_asset(paths: &Paths, api_url: &str, suffix: &str) -> Result<(String, String)> {
-    for bypass_ttl in [false, true] {
-        let release: Release = github_json(paths, api_url, bypass_ttl)?;
-        let mut assets = release.assets.into_iter();
-        if let Some(asset) = assets.find(|asset| asset.name.ends_with(suffix)) {
-            return Ok((release.tag_name, asset.url));
-        }
-    }
-    bail!("no release asset matching *{suffix}")
+pub fn github_asset(api_url: &str, suffix: &str) -> Result<(String, String)> {
+    let release: Release = json(api_url)?;
+    let mut assets = release.assets.into_iter();
+    let asset = assets
+        .find(|asset| asset.name.ends_with(suffix))
+        .with_context(|| format!("no release asset matching *{suffix}"))?;
+    Ok((release.tag_name, asset.url))
 }
 
 fn via_part(dest: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
@@ -325,6 +243,7 @@ pub fn fetch_to(
 
 #[cfg(test)]
 pub(crate) mod testing {
+    use std::cell::RefCell;
     use std::collections::HashMap;
     use std::fmt::Display;
     use std::io::{BufRead, BufReader, Write};
@@ -334,7 +253,13 @@ pub(crate) mod testing {
 
     use serde_json::{Value, json};
 
-    use crate::env::Paths;
+    thread_local! {
+        static ANSWERS: RefCell<HashMap<String, Value>> = RefCell::default();
+    }
+
+    pub(crate) fn answer(url: &str) -> Option<Value> {
+        ANSWERS.with_borrow(|answers| answers.get(url).cloned())
+    }
 
     #[derive(Clone)]
     pub(crate) struct Request {
@@ -446,13 +371,16 @@ pub(crate) mod testing {
         }
     }
 
-    pub(crate) fn seed(paths: &Paths, api_url: &str, assets: &[(&str, &str)]) {
+    pub(crate) fn set_answer(url: &str, answer: Value) {
+        ANSWERS.with_borrow_mut(|answers| answers.insert(url.to_owned(), answer));
+    }
+
+    pub(crate) fn seed(api_url: &str, assets: &[(&str, &str)]) {
         let assets: Vec<Value> = assets
             .iter()
             .map(|(name, url)| json!({"name": name, "url": url}))
             .collect();
-        let release = json!({"tag_name": "v1", "assets": assets});
-        super::store(&paths.api_cache_file(), api_url, release).unwrap();
+        set_answer(api_url, json!({"tag_name": "v1", "assets": assets}));
     }
 }
 
@@ -463,23 +391,11 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Instant;
 
-    use serde_json::json;
-    use tempfile::TempDir;
+    use serde_json::{Value, json};
 
-    use super::testing::{Reply, Request, Server, seed};
+    use super::testing::{Reply, Request, Server};
     use super::*;
     use crate::log::take_recorded;
-
-    const PYTHON_CACHE: &str =
-        r#"{"URL": {"data": {"tag_name": "v0.2.1", "assets": []}, "ts": 1794534530.666341}}"#;
-
-    fn latest_tag(paths: &Paths, api_url: &str) -> Result<String> {
-        Ok(github_json::<Release>(paths, api_url, false)?.tag_name)
-    }
-
-    fn paths(folder: &TempDir) -> Paths {
-        Paths::new(folder.path().join("asset"), folder.path().join("data"))
-    }
 
     fn part(dest: &Path) -> PathBuf {
         dest.with_added_extension("part")
@@ -526,77 +442,32 @@ mod tests {
         (outcome, progress.into_inner())
     }
 
-    fn backdate(paths: &Paths, api_url: &str, fetched: SystemTime) {
-        let mut cache = load(&paths.api_cache_file());
-        cache.get_mut(api_url).unwrap().fetched = fetched;
-        let text = serde_json::to_string(&cache).unwrap();
-        fs::write(paths.api_cache_file(), text).unwrap();
-    }
-
-    #[test]
-    fn rate_limit_message_names_the_wait() {
-        let message = |minutes| RateLimitError { minutes }.to_string();
-        assert_eq!(message(0), "GitHub rate limit reached, try again later");
-        assert_eq!(
-            message(1),
-            "GitHub rate limit reached, try again in 1 minute"
-        );
-        assert_eq!(
-            message(2),
-            "GitHub rate limit reached, try again in 2 minutes"
-        );
-        assert_eq!(
-            message(60),
-            "GitHub rate limit reached, try again in 60 minutes"
-        );
-    }
-
     #[test]
     fn rate_limits_are_told_from_other_refusals() {
         let server = Server::start(|request| {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-            let reset = now.as_secs() + 90;
             let refused = Reply::new(403, []);
             match request.path.as_str() {
                 "/429" => Reply::new(429, []),
-                "/spent" => refused
-                    .header("X-RateLimit-Remaining", 0)
-                    .header("X-RateLimit-Reset", reset),
-                "/spent-and-retry" => refused
-                    .header("X-RateLimit-Remaining", 0)
-                    .header("X-RateLimit-Reset", reset - 180)
-                    .header("Retry-After", 30),
+                "/spent" => refused.header("X-RateLimit-Remaining", 0),
                 "/retry" => refused.header("Retry-After", 121),
-                "/left" => refused
-                    .header("X-RateLimit-Remaining", 12)
-                    .header("X-RateLimit-Reset", reset),
+                "/left" => refused.header("X-RateLimit-Remaining", 12),
                 "/forbidden" => refused,
                 _ => Reply::new(404, []),
             }
         });
-        let minutes = |path: &str| {
+        let limited = |path: &&str| {
             let error = send(AGENT.get(server.url(path))).unwrap_err();
-            let limit = error.downcast_ref::<RateLimitError>();
-            limit.map(|limit| limit.minutes)
+            error.is::<RateLimitError>()
         };
-        assert_eq!(minutes("/429"), Some(0));
-        assert_eq!(minutes("/spent"), Some(2));
-        assert_eq!(minutes("/spent-and-retry"), Some(1));
-        assert_eq!(minutes("/retry"), Some(3));
-        assert_eq!(minutes("/left"), None);
-        assert_eq!(minutes("/forbidden"), None);
-        assert_eq!(minutes("/missing"), None);
+        assert!(["/429", "/spent", "/retry"].iter().all(limited));
+        assert!(!["/left", "/forbidden", "/missing"].iter().any(limited));
     }
 
     #[test]
     fn rate_limits_and_cancels_pass_and_other_failures_take_the_message() {
-        let limit = RateLimitError { minutes: 2 };
-        let limited = download_error("ThrowbackLoader download failed", limit.into());
+        let limited = download_error("ThrowbackLoader download failed", RateLimitError.into());
         assert!(limited.is::<RateLimitError>());
-        assert_eq!(
-            limited.to_string(),
-            "GitHub rate limit reached, try again in 2 minutes"
-        );
+        assert_eq!(limited.to_string(), "GitHub rate limit reached");
         let cancelled = download_error("Wine download failed", CancelledError.into());
         assert!(cancelled.is::<CancelledError>());
         assert!(take_recorded().is_empty());
@@ -617,104 +488,28 @@ mod tests {
     }
 
     #[test]
-    fn answers_are_cached_for_ten_minutes() {
-        let server = Server::start(|request| release(&format!("v{}", request.index), json!([])));
-        let folder = tempfile::tempdir().unwrap();
-        let paths = paths(&folder);
-        let url = server.url("/repos/xeralin/ThrowbackLauncher/releases/latest");
-        let other = "https://api.github.com/repos/ip7z/7zip/releases/latest";
-        seed(&paths, other, &[]);
-        let tag = || latest_tag(&paths, &url).unwrap();
-        let aged = |age: u64| backdate(&paths, &url, SystemTime::now() - Duration::from_secs(age));
-        assert_eq!(tag(), "v0");
-        assert_eq!(tag(), "v0");
-        let sent = &server.requests()[0];
-        assert_eq!(sent.header("user-agent"), Some("Throwback"));
-        assert_ne!(sent.header("accept"), Some("application/octet-stream"));
-        aged(599);
-        assert_eq!(tag(), "v0");
-        aged(601);
-        assert_eq!(tag(), "v1");
-        backdate(&paths, &url, SystemTime::now() + Duration::from_secs(60));
-        assert_eq!(tag(), "v2");
-        let forced: Value = github_json(&paths, &url, true).unwrap();
-        assert_eq!(forced["tag_name"], "v3");
-        assert_eq!(tag(), "v3");
-        assert_eq!(server.paths().len(), 4);
-        assert!(load(&paths.api_cache_file()).contains_key(other));
-    }
-
-    #[test]
-    fn a_failed_request_does_not_fall_back_to_a_stale_answer() {
-        let server = Server::start(|_| Reply::new(500, "down"));
-        let folder = tempfile::tempdir().unwrap();
-        let paths = paths(&folder);
-        let url = server.url("/releases/latest");
-        seed(&paths, &url, &[]);
-        backdate(&paths, &url, UNIX_EPOCH);
-        let before = fs::read(paths.api_cache_file()).unwrap();
-        assert!(latest_tag(&paths, &url).is_err());
-        assert_eq!(fs::read(paths.api_cache_file()).unwrap(), before);
-        assert_eq!(server.paths().len(), 1);
-    }
-
-    #[test]
-    fn an_answer_is_cached_even_when_the_caller_cannot_read_it() {
-        let server = Server::start(|_| release("v1", json!([])));
-        let folder = tempfile::tempdir().unwrap();
-        let paths = paths(&folder);
-        let url = server.url("/releases/latest");
-        assert!(github_json::<Vec<Value>>(&paths, &url, false).is_err());
-        assert_eq!(latest_tag(&paths, &url).unwrap(), "v1");
-        assert_eq!(server.paths().len(), 1);
-    }
-
-    #[test]
-    fn a_cache_from_the_python_launcher_is_rebuilt() {
-        let server = Server::start(|_| release("v0.3.0", json!([])));
-        let folder = tempfile::tempdir().unwrap();
-        let paths = paths(&folder);
-        let url = server.url("/releases/latest");
-        fs::create_dir_all(paths.bin_dir()).unwrap();
-        fs::write(paths.api_cache_file(), PYTHON_CACHE.replace("URL", &url)).unwrap();
-        assert_eq!(latest_tag(&paths, &url).unwrap(), "v0.3.0");
-        assert_eq!(latest_tag(&paths, &url).unwrap(), "v0.3.0");
-        assert_eq!(server.paths().len(), 1);
-    }
-
-    #[test]
-    fn invalidate_removes_the_whole_cache() {
-        let folder = tempfile::tempdir().unwrap();
-        let paths = paths(&folder);
-        invalidate_api_cache(&paths).unwrap();
-        seed(&paths, "url", &[]);
-        invalidate_api_cache(&paths).unwrap();
-        assert!(!paths.api_cache_file().exists());
-    }
-
-    #[test]
-    fn asset_lookup_asks_again_before_giving_up() {
+    fn every_lookup_asks_github_and_takes_the_first_matching_asset() {
         let server = Server::start(|request| {
             let assets = json!([
                 {"name": "tool-linux-arm64.zip", "url": "one"},
                 {"name": "tool-linux-x64.zip", "url": "two"},
             ]);
-            match request.index {
-                0 => release("v2", json!([])),
-                _ => release("v2", assets),
-            }
+            release(&format!("v{}", request.index), assets)
         });
-        let folder = tempfile::tempdir().unwrap();
-        let paths = paths(&folder);
         let url = server.url("/releases/latest");
-        let found = |suffix: &str| github_asset(&paths, &url, suffix);
-        let asset = |url: &str| ("v2".to_string(), url.to_string());
-        assert_eq!(found("linux-x64.zip").unwrap(), asset("two"));
-        assert_eq!(server.paths().len(), 2);
-        assert_eq!(found(".zip").unwrap(), asset("one"));
-        assert_eq!(server.paths().len(), 2);
-        assert!(found(".7z").is_err());
-        assert_eq!(server.paths().len(), 3);
+        let found = |suffix: &str| github_asset(&url, suffix);
+        let asset = |tag: &str, url: &str| (tag.to_string(), url.to_string());
+        assert_eq!(found("linux-x64.zip").unwrap(), asset("v0", "two"));
+        assert_eq!(found("linux-x64.zip").unwrap(), asset("v1", "two"));
+        assert_eq!(found(".zip").unwrap(), asset("v2", "one"));
+        assert_eq!(
+            found(".7z").unwrap_err().to_string(),
+            "no release asset matching *.7z"
+        );
+        let sent = server.requests();
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[0].header("user-agent"), Some("Throwback"));
+        assert_ne!(sent[0].header("accept"), Some("application/octet-stream"));
     }
 
     #[test]
@@ -868,7 +663,7 @@ mod tests {
         let (limited, _) = download(&server, "/limited", &dest);
         assert_eq!(
             limited.unwrap_err().to_string(),
-            "GitHub rate limit reached, try again in 2 minutes"
+            "GitHub rate limit reached"
         );
         assert_eq!(server.paths(), ["/gone", "/limited"]);
         assert!(!dest.exists());

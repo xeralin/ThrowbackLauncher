@@ -4,6 +4,7 @@ use std::mem;
 use std::time::{Duration, Instant};
 
 use crate::ui::{DATE_FORMAT, px};
+use backend::github::RateLimitError;
 use backend::update::{Component, Failure, Release};
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, Deferred, Div, ElementId, Entity,
@@ -72,7 +73,9 @@ enum Report {
 
 fn report(failure: Option<&Failure>, found: bool, manual: bool) -> Option<Report> {
     match failure {
-        Some(Failure::RateLimit(detail)) => Some(Report::Show(detail.clone().into(), RATE_LIMIT)),
+        Some(Failure::RateLimit) => {
+            Some(Report::Show(RateLimitError.to_string().into(), RATE_LIMIT))
+        }
         Some(Failure::Error) => Some(Report::Show("Update check failed".into(), UPDATE_TOAST)),
         None if found => Some(Report::Dismiss(UPDATE_TOAST)),
         None if manual => Some(Report::Show(
@@ -225,7 +228,7 @@ impl UpdatesPage {
         self.manual = true;
         self.spins += 1;
         self.launcher
-            .update(cx, |launcher, cx| launcher.check_updates(true, cx));
+            .update(cx, |launcher, cx| launcher.check_updates(cx));
         cx.notify();
     }
 
@@ -574,19 +577,20 @@ mod tests {
     use std::cell::RefCell;
     use std::fs;
     use std::rc::Rc;
-    use std::sync::{Arc, Mutex};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use backend::env::{Paths, SEVENZ_ASSET, TL_LAUNCHER, VERSION};
     use backend::manifest;
     use backend::settings::Settings as Store;
     use backend::update::{Check, Install};
     use gpui::{AppContext, TestAppContext, VisualTestContext};
+    use serde_json::{Value, json};
     use tempfile::TempDir;
 
     use super::*;
     use crate::model::download::{Downloader, State};
-    use crate::model::update::Work;
+    use crate::model::update::{Listings, Work};
     use crate::ui::testing::{mount, press};
 
     const LOADER: Component = Component::ThrowbackLoader;
@@ -599,39 +603,15 @@ mod tests {
         page: Entity<UpdatesPage>,
     }
 
-    fn release(tag: &str) -> String {
-        format!(
-            r#"{{"tag_name":"{tag}","prerelease":false,"body":"- Fixed **one** thing","html_url":"https://github.com/owner/repo/releases/tag/{tag}","published_at":"2026-11-06T12:00:00Z","assets":[{{"name":"HeatedMetal.7z","url":""}},{{"name":"7z-{SEVENZ_ASSET}","url":""}}]}}"#
-        )
-    }
-
-    fn answers(paths: &Paths, lists: [&[&str]; 5], newest: &[(Component, &str)]) {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let stamped = |url: String, data: String| {
-            format!(
-                r#""{url}":{{"fetched":{{"secs_since_epoch":{},"nanos_since_epoch":0}},"data":{data}}}"#,
-                now.as_secs()
-            )
-        };
-        let base = |component: Component| {
-            format!(
-                "https://api.github.com/repos/{}/releases",
-                component.repository()
-            )
-        };
-        let listed = Component::ALL
-            .into_iter()
-            .zip(lists)
-            .map(|(component, tags)| {
-                let releases: Vec<String> = tags.iter().map(|tag| release(tag)).collect();
-                stamped(base(component), format!("[{}]", releases.join(",")))
-            });
-        let latest = newest
-            .iter()
-            .map(|(component, tag)| stamped(base(*component) + "/latest", release(tag)));
-        let entries: Vec<String> = listed.chain(latest).collect();
-        fs::create_dir_all(paths.bin_dir()).unwrap();
-        fs::write(paths.api_cache_file(), format!("{{{}}}", entries.join(","))).unwrap();
+    fn release(tag: &str) -> Value {
+        json!({
+            "tag_name": tag,
+            "prerelease": false,
+            "body": "- Fixed **one** thing",
+            "html_url": format!("https://github.com/owner/repo/releases/tag/{tag}"),
+            "published_at": "2026-11-06T12:00:00Z",
+            "assets": [{"name": "HeatedMetal.7z"}, {"name": format!("7z-{SEVENZ_ASSET}")}],
+        })
     }
 
     fn bench(
@@ -641,7 +621,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path().join("asset"), dir.path().join("data"));
         let library = dir.path().join("lib");
-        fs::create_dir_all(&paths.data_root).unwrap();
+        fs::create_dir_all(paths.bin_dir()).unwrap();
         fs::write(
             paths.settings_file(),
             format!(
@@ -650,21 +630,29 @@ mod tests {
             ),
         )
         .unwrap();
-        let lists: [&[&str]; 5] = [
+        let released: [&[&str]; 5] = [
             &["v0.2.1", "v0.2.0"],
             &[],
             &["26.06"],
             &[],
             &["0.4.2", "0.4.1"],
         ];
-        answers(&paths, lists, &[(ZIP, "26.06"), (METAL, "0.4.2")]);
+        let listed = Component::ALL.into_iter().zip(released);
+        let listings = listed.map(|(component, tags)| {
+            let releases: Value = tags.iter().copied().map(release).collect();
+            (component.repository(), releases)
+        });
+        let work = Arc::new(Listings(listings.collect()));
         prepare(&paths);
         let launcher = cx.update(|cx| {
             crate::init(cx);
             let store = Store::load(&paths).unwrap();
             Launcher::new(paths.clone(), store, manifest::downloads()).init(cx);
             let launcher = Launcher::handle(cx);
-            launcher.update(cx, |launcher, cx| launcher.check_updates(false, cx));
+            launcher.update(cx, |launcher, cx| {
+                launcher.update = Updater::with_work(work);
+                launcher.check_updates(cx);
+            });
             launcher
         });
         let slot = Rc::new(RefCell::new(None::<Entity<UpdatesPage>>));
@@ -692,7 +680,6 @@ mod tests {
         fs::create_dir_all(metal.join("HeatedMetal")).unwrap();
         fs::write(metal.join(TL_LAUNCHER), "").unwrap();
         fs::write(metal.join("HeatedMetal/.version"), "0.4.1").unwrap();
-        fs::write(paths.bin_dir().join("HeatedMetal-0.4.2.7z"), "").unwrap();
         fs::write(paths.sevenz_bin(), "").unwrap();
     }
 
@@ -828,11 +815,11 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Asked(Mutex<Vec<bool>>);
+    struct Asked(AtomicUsize);
 
     impl Work for Asked {
-        fn available(&self, _install: &Install, force: bool) -> Check {
-            self.0.lock().unwrap().push(force);
+        fn available(&self, _install: &Install) -> Check {
+            self.0.fetch_add(1, Ordering::Relaxed);
             Check::default()
         }
 
@@ -856,27 +843,26 @@ mod tests {
                 .page
                 .read_with(cx, |page, _| (page.spins, page.manual, page.checking))
         };
-        let forced = || asked.0.lock().unwrap().clone();
+        let checks = || asked.0.load(Ordering::Relaxed);
         assert_eq!(state(cx), (0, false, false));
         bench.page.update(cx, |page, cx| page.recheck(cx));
         cx.run_until_parked();
         assert_eq!(state(cx), (1, false, false));
-        assert_eq!(forced(), [true]);
+        assert_eq!(checks(), 1);
         bench.page.update(cx, |page, cx| page.recheck(cx));
         assert_eq!(state(cx), (2, true, true));
         cx.run_until_parked();
         assert_eq!(state(cx), (2, false, false));
-        assert_eq!(forced(), [true, true]);
+        assert_eq!(checks(), 2);
     }
 
     #[test]
     fn a_check_ends_with_the_message_that_fits_its_outcome() {
-        let limit = Failure::RateLimit("GitHub rate limit reached, try again later".to_owned());
         let shown = |text: &'static str, key| Some(Report::Show(text.into(), key));
         for manual in [false, true] {
             assert_eq!(
-                report(Some(&limit), true, manual),
-                shown("GitHub rate limit reached, try again later", "rate-limit")
+                report(Some(&Failure::RateLimit), true, manual),
+                shown("GitHub rate limit reached", "rate-limit")
             );
             assert_eq!(
                 report(Some(&Failure::Error), false, manual),
@@ -900,7 +886,7 @@ mod tests {
 
         bench
             .launcher
-            .update(cx, |launcher, cx| launcher.check_updates(false, cx));
+            .update(cx, |launcher, cx| launcher.check_updates(cx));
         assert_eq!(stages(&bench, cx), blocked);
         cx.run_until_parked();
         assert_eq!(stages(&bench, cx), ready);
