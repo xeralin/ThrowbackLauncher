@@ -3838,6 +3838,10 @@ fn y10s1_dec_state(x: u32) -> u32 {
     }
 }
 
+fn y10s1_single_player(key: u64) -> u8 {
+    (key as u8).wrapping_add(0x1B).rotate_right(4)
+}
+
 fn y10s1_dec_match_index(b: u8) -> u8 {
     b ^ 0xF2
 }
@@ -4231,6 +4235,7 @@ enum MatchState {
 }
 
 struct MatchCodec {
+    single_player: (u64, Raw<u8>),
     index: (u64, fn(u8) -> u8),
     entries: (u64, HeadCodec),
     enc_playlist: fn(u64) -> u64,
@@ -5711,6 +5716,7 @@ static Y8S4_GAME: GameProfile = GameProfile {
 };
 
 static Y9S1_MATCH: MatchCodec = MatchCodec {
+    single_player: (0xBE, Raw::Fixed(0xA2)),
     index: (0xBC, y9s1_dec_match_index),
     entries: (0xC0, [y9s1_dec_match_data, y9s1_dec_match_count]),
     enc_playlist: y9s1_enc_playlist,
@@ -5831,6 +5837,7 @@ static Y9S1_GAME: GameProfile = GameProfile {
 };
 
 static Y9S2_MATCH: MatchCodec = MatchCodec {
+    single_player: (0x15E, Raw::Fixed(0x61)),
     index: (0x15D, y9s2_dec_match_index),
     entries: (0x160, [y9s2_dec_match_data, y9s2_dec_match_count]),
     enc_playlist: y9s2_enc_playlist,
@@ -5954,6 +5961,7 @@ static Y9S2_GAME: GameProfile = GameProfile {
 };
 
 static Y9S3_MATCH: MatchCodec = MatchCodec {
+    single_player: (0x14D, Raw::Fixed(0x12)),
     index: (0x14C, y9s3_dec_match_index),
     entries: (0x150, [y9s3_dec_match_data, y9s3_dec_match_count]),
     enc_playlist: y9s3_enc_playlist,
@@ -6077,6 +6085,7 @@ static Y9S3_GAME: GameProfile = GameProfile {
 };
 
 static Y9S4_MATCH: MatchCodec = MatchCodec {
+    single_player: (0x136, Raw::Fixed(0x42)),
     index: (0x135, y9s4_dec_match_index),
     entries: (0x138, [y9s4_dec_match_data, y9s4_dec_match_count]),
     enc_playlist: y9s4_enc_playlist,
@@ -6200,6 +6209,7 @@ static Y9S4_GAME: GameProfile = GameProfile {
 };
 
 static Y10S1_MATCH: MatchCodec = MatchCodec {
+    single_player: (0xFC, Raw::Keyed(y10s1_single_player)),
     index: (0xFE, y10s1_dec_match_index),
     entries: (0x100, [y10s1_dec_match_data, y10s1_dec_match_count]),
     enc_playlist: y10s1_enc_playlist,
@@ -6656,6 +6666,13 @@ impl Runner {
                     data + index * 0xA0
                 }
             }
+        }
+    }
+
+    fn single_player(&self, game: &GameProfile, gm: u64) -> bool {
+        match game.match_state {
+            MatchState::Indexed { index, .. } => self.eng.read_u8(gm + index + 3) == 1,
+            MatchState::Encoded(codec) => self.has_flag(gm, codec.single_player),
         }
     }
 
@@ -7237,7 +7254,7 @@ impl Runner {
             return;
         };
         let gm = self.host_gm(game);
-        if gm == 0 || self.game_state(game, gm) != 3 {
+        if gm == 0 || self.game_state(game, gm) != 3 || self.single_player(game, gm) {
             return;
         }
         let m = self.match_entry(game, gm);
@@ -7547,7 +7564,7 @@ impl Runner {
     }
 
     fn apply_gametype(&self) {
-        if self.gametype == 0 {
+        if self.gametype == 0 || !self.classic_custom_game() {
             return;
         }
         if let Some(fc) = find_chain("SetGametype", self.build) {
