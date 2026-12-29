@@ -154,6 +154,7 @@ struct Peer {
     candidates: Vec<SocketAddr>,
     shared: Vec<SocketAddr>,
     direct: Option<SocketAddr>,
+    answered: Vec<SocketAddr>,
     asked: Option<Instant>,
     relay: Option<Ipv4Addr>,
     relayed: bool,
@@ -279,6 +280,7 @@ struct Joining {
     boot: [u8; 32],
     proof: Signature,
     candidates: Vec<SocketAddr>,
+    knocked: Option<SocketAddr>,
     from: Option<SocketAddr>,
     heard: Option<Instant>,
     started: Instant,
@@ -308,6 +310,7 @@ impl Joining {
         };
         if forged {
             self.candidates.retain(|candidate| *candidate != from);
+            self.knocked = self.knocked.filter(|knocked| *knocked != from);
         }
         self.heard = None;
     }
@@ -977,6 +980,7 @@ impl Core {
             boot: *target.as_bytes(),
             proof,
             candidates: Vec::new(),
+            knocked: None,
             from: None,
             heard: None,
             started: now,
@@ -1399,6 +1403,7 @@ impl Core {
                 candidates: known.map(|(_, known)| known.clone()).unwrap_or_default(),
                 shared: Vec::new(),
                 direct: None,
+                answered: Vec::new(),
                 asked: None,
                 relay: None,
                 relayed: false,
@@ -1631,7 +1636,7 @@ impl Core {
             Ok(Packet::HandshakeResponse(response)) => response.receiver_idx,
             Ok(Packet::PacketCookieReply(cookie)) => cookie.receiver_idx,
             Ok(Packet::PacketData(data)) => data.receiver_idx,
-            Err(_) => return,
+            Err(_) => return self.knocked(from, datagram),
         };
         match (index >> 8) ^ self.mask {
             JOINING => self.welcome(datagram, from, now, wire),
@@ -1643,6 +1648,16 @@ impl Core {
                     self.receive(index as usize, datagram, Path::Direct(from), now, wire);
                 }
             }
+        }
+    }
+
+    fn knocked(&mut self, from: SocketAddr, datagram: &[u8]) {
+        let near = |known: &SocketAddr| known.ip() == from.ip();
+        if let Some(joining) = &mut self.joining
+            && datagram == PUNCH
+            && joining.candidates.iter().any(near)
+        {
+            joining.knocked = Some(from);
         }
     }
 
@@ -1819,9 +1834,14 @@ impl Core {
                 peer.apart = apart;
                 match path {
                     Path::Direct(from) => {
+                        let first = peer.direct.is_none();
                         let fresh = peer.direct != Some(from);
                         let player = peer.player;
-                        peer.direct = Some(from);
+                        if first {
+                            peer.direct = Some(from);
+                            peer.answered.clear();
+                        }
+                        merge(&mut peer.answered, &[from]);
                         peer.asked = None;
                         merge(&mut peer.candidates, &[from]);
                         if let Some(seen) = seen {
@@ -1830,6 +1850,8 @@ impl Core {
                         if fresh {
                             self.punches.retain(|punch| !punch.targets.contains(&from));
                             self.events.push(Event::Path(player, from));
+                        }
+                        if first {
                             self.greet(slot, wire);
                         }
                     }
@@ -2493,7 +2515,9 @@ impl Core {
                     .tunnel
                     .format_handshake_initiation(&mut buffer, true);
                 if let TunnResult::WriteToNetwork(opening) = opening {
-                    for target in &joining.candidates {
+                    let known = &joining.candidates;
+                    let knocked = joining.knocked.iter().filter(|from| !known.contains(from));
+                    for target in known.iter().chain(knocked) {
                         wire.send(*target, opening);
                     }
                 }
@@ -2700,7 +2724,7 @@ impl Core {
                 .filter_map(|(second, address, ..)| {
                     let wanted = self.peers[*second].as_ref()?;
                     let mut addresses = wanted.shared.clone();
-                    merge(&mut addresses, wanted.direct.as_slice());
+                    merge(&mut addresses, &wanted.answered);
                     Some((*address, addresses))
                 })
                 .collect();
@@ -4021,6 +4045,64 @@ mod tests {
         }
         let peer = net.nodes[0].core.peers[slot].as_ref().unwrap();
         assert_eq!(peer.direct, Some(net.nodes[1].public));
+    }
+
+    #[test]
+    fn the_address_that_answers_first_becomes_the_path_and_others_learn_every_one() {
+        let mut net = Net::network(3);
+        let (host, guest) = (net.nodes[0].public, net.address(1));
+        let slot = net.nodes[0].core.slot(guest).unwrap();
+        let addresses: [SocketAddr; 3] = [
+            "192.168.1.20:4000".parse().unwrap(),
+            net.nodes[1].public,
+            "[2001:db8::20]:4000".parse().unwrap(),
+        ];
+        for turn in 0..addresses.len() {
+            net.now += BEAT;
+            let now = net.now;
+            let [near, far, _] = net.nodes.as_mut_slice() else {
+                unreachable!();
+            };
+            let peer = near.core.peers[slot].as_mut().unwrap();
+            (peer.direct, peer.searched, peer.knocked) = (None, None, Some(now));
+            peer.candidates = addresses.to_vec();
+            near.core.tick(now, &mut near.out);
+            let mut answers = Vec::new();
+            while let Some((to, sealed)) = near.out.sent.pop_front() {
+                far.core.datagram(host, &sealed, now, &mut far.out);
+                let back = far.out.sent.drain(..).map(|(_, sealed)| (to, sealed));
+                answers.extend(back);
+            }
+            let fastest = addresses[turn];
+            let (first, later): (Vec<_>, Vec<_>) =
+                answers.into_iter().partition(|(from, _)| *from == fastest);
+            let mut hear = |answers: Vec<(SocketAddr, Vec<u8>)>| {
+                for (from, sealed) in answers {
+                    near.core.datagram(from, &sealed, now, &mut near.out);
+                }
+                near.out.sent.len()
+            };
+            let greeted = hear(first);
+            assert_eq!((later.len(), greeted > 0), (2, true));
+            assert_eq!(hear(later), greeted);
+            near.out.sent.clear();
+            let peer = near.core.peers[slot].as_ref().unwrap();
+            assert_eq!(peer.direct, Some(fastest));
+        }
+        let third = net.address(2);
+        for (node, met) in [(0, third), (2, guest)] {
+            let core = &mut net.nodes[node].core;
+            let slot = core.slot(met).unwrap();
+            let peer = core.peers[slot].as_mut().unwrap();
+            peer.links.clear();
+            if node == 2 {
+                (peer.direct, peer.candidates) = (None, Vec::new());
+            }
+        }
+        net.cut = vec![(1, 2), (2, 1)];
+        net.tick(LINKS_BEATS);
+        let known = &net.peer(2, 1).candidates;
+        assert!(addresses.iter().all(|address| known.contains(address)));
     }
 
     #[test]
@@ -5805,6 +5887,27 @@ mod tests {
             }
         }
         assert_eq!(knocks, [0, 4, 8, 12, 16]);
+    }
+
+    #[test]
+    fn a_joiner_answers_a_punch_from_another_port_of_an_address_in_the_reply() {
+        let mut net = Net::new(&[true, true]);
+        net.join(1, 0);
+        let (host, now) = (net.nodes[0].public, net.now);
+        let other = SocketAddr::new(host.ip(), host.port() ^ 1);
+        let stranger: SocketAddr = "198.51.100.99:4000".parse().unwrap();
+        let node = &mut net.nodes[1];
+        let guest = node.core.joining.as_ref().unwrap().guest;
+        node.core.approach(guest, &[host]);
+        for from in [stranger, other, stranger] {
+            node.core.datagram(from, &PUNCH, now, &mut node.out);
+        }
+        node.core.datagram(host, &[0x80; 8], now, &mut node.out);
+        node.core.tick(now, &mut node.out);
+        let knocks = node.out.sent.drain(..).filter(|(_, sent)| opens(sent));
+        let knocks: Vec<SocketAddr> = knocks.map(|(to, _)| to).collect();
+        assert_eq!(knocks, [host, other]);
+        assert_eq!(node.core.joining.as_ref().unwrap().candidates, [host]);
     }
 
     #[test]

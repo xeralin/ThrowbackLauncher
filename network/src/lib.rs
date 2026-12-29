@@ -358,12 +358,11 @@ impl Engine {
 
     fn reach(&self) -> Vec<SocketAddr> {
         let mut addresses = self.routes.addresses();
-        let learned = || {
-            let learned = self.meeting.dht.reflexive();
-            learned.filter(|address| !addresses.contains(&SocketAddr::V4(*address)))
-        };
-        let public = self.core.reflexive().or_else(learned);
-        addresses.extend(public.map(SocketAddr::V4));
+        let dht = &self.meeting.dht;
+        let outside = || Some(SocketAddrV4::new(dht.outside()?, self.routes.port));
+        let public = self.core.reflexive().or_else(|| dht.reflexive());
+        let public = public.or_else(outside).map(SocketAddr::V4);
+        addresses.extend(public.filter(|public| !addresses.contains(public)));
         addresses
     }
 

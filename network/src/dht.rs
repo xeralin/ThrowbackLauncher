@@ -98,7 +98,7 @@ pub struct Dht {
     id: [u8; 20],
     boot: Vec<SocketAddrV4>,
     known: Nodes,
-    seen: Vec<(Ipv4Addr, SocketAddrV4, Instant)>,
+    seen: Vec<Vote>,
     chosen: Option<SocketAddrV4>,
     queries: Vec<Query>,
     nearest: Vec<([u8; 32], Instant, Nodes)>,
@@ -226,17 +226,18 @@ fn put(id: &[u8; 20], item: &Item, token: &[u8], transaction: u32) -> Vec<u8> {
     query(b"put", &arguments, transaction)
 }
 
-fn plurality(
-    seen: &[(Ipv4Addr, SocketAddrV4, Instant)],
-    chosen: Option<SocketAddrV4>,
-) -> Option<SocketAddrV4> {
-    let votes = |address: &SocketAddrV4| seen.iter().filter(|(_, seen, _)| seen == address).count();
-    let (_, top, _) = seen.iter().max_by_key(|(_, seen, _)| votes(seen))?;
+type Vote = (Ipv4Addr, SocketAddrV4, Instant);
+
+fn plurality<T: Copy + PartialEq>(
+    seen: &[Vote],
+    part: impl Fn(&SocketAddrV4) -> T,
+    chosen: Option<T>,
+) -> Option<T> {
+    let seen: Vec<T> = seen.iter().map(|(_, seen, _)| part(seen)).collect();
+    let votes = |part: &T| seen.iter().filter(|seen| *seen == part).count();
+    let top = seen.iter().max_by_key(|seen| votes(seen))?;
     let count = votes(top);
-    let rival = seen
-        .iter()
-        .map(|(_, seen, _)| seen)
-        .filter(|seen| *seen != top);
+    let rival = seen.iter().filter(|seen| *seen != top);
     let second = rival.map(votes).max().unwrap_or(0);
     if count < 2 || count * 3 <= seen.len() {
         return None;
@@ -401,6 +402,10 @@ impl Dht {
         self.chosen
     }
 
+    pub fn outside(&self) -> Option<Ipv4Addr> {
+        plurality(&self.seen, |seen| *seen.ip(), None)
+    }
+
     pub fn get(&mut self, key: [u8; 32], now: Instant) {
         self.follow(key, None, now);
     }
@@ -518,9 +523,8 @@ impl Dht {
             let excess = self.seen.len().saturating_sub(SEEN);
             self.seen.drain(..excess);
             let recent = |address: &SocketAddrV4| {
-                let fresh = |(_, vote, at): &(Ipv4Addr, SocketAddrV4, Instant)| {
-                    vote == address && now.duration_since(*at) < STALE
-                };
+                let fresh =
+                    |(_, vote, at): &Vote| vote == address && now.duration_since(*at) < STALE;
                 self.seen.iter().any(fresh)
             };
             let current: Vec<_> = self
@@ -529,10 +533,13 @@ impl Dht {
                 .copied()
                 .filter(|(_, vote, _)| recent(vote))
                 .collect();
-            if plurality(&current, self.chosen).is_some() {
+            let whole = |seen: &SocketAddrV4| *seen;
+            let agreed = plurality(&current, whole, self.chosen).is_some()
+                || plurality(&current, |seen| *seen.ip(), None).is_some();
+            if agreed {
                 self.seen = current;
             }
-            self.chosen = plurality(&self.seen, self.chosen);
+            self.chosen = plurality(&self.seen, whole, self.chosen);
         }
         let query = &mut self.queries[index];
         let candidate = &mut query.candidates[position];
@@ -1096,6 +1103,7 @@ pub mod tests {
         symmetric.get([4; 32], now);
         scattered.run(&mut symmetric, &mut now);
         assert_eq!(symmetric.reflexive(), None);
+        assert_eq!(symmetric.outside(), Some(*own.ip()));
         let mut single = Swarm::new(1);
         single.seen = vec![liar];
         let mut lone = Dht::new([7; 20], [7; 32]);
@@ -1105,6 +1113,7 @@ pub mod tests {
             single.run(&mut lone, &mut now);
         }
         assert_eq!(lone.reflexive(), None);
+        assert_eq!(lone.outside(), None);
     }
 
     #[test]
@@ -1577,6 +1586,25 @@ pub mod tests {
             let shown = if now < start + STALE { old } else { new };
             assert_eq!(dht.reflexive(), Some(shown));
         }
+    }
+
+    #[test]
+    fn a_move_shows_even_when_every_node_sees_another_port() {
+        let old = Ipv4Addr::new(198, 51, 100, 9);
+        let new = Ipv4Addr::new(198, 51, 100, 10);
+        let voters: Vec<SocketAddrV4> = (0..SEEN as u8).map(voter).collect();
+        let mut dht = Dht::new([7; 20], [7; 32]);
+        let mut poll = |voters: &[SocketAddrV4], round: u32, ip, now| {
+            for (index, voter) in voters.iter().enumerate() {
+                let seen = SocketAddrV4::new(ip, 40_000 + index as u16);
+                vote(&mut dht, &[*voter], 100 * round + index as u32, seen, now);
+            }
+            (dht.reflexive(), dht.outside())
+        };
+        let start = Instant::now();
+        assert_eq!(poll(&voters, 0, old, start), (None, Some(old)));
+        let remembered = &voters[1..SEEN / 2];
+        assert_eq!(poll(remembered, 1, new, start + STALE), (None, Some(new)));
     }
 
     #[test]
