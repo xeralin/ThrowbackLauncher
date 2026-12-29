@@ -1,10 +1,11 @@
-use backend::env::IS_WINDOWS;
+use backend::env::{IS_WINDOWS, home, resolve};
 use gpui::{
-    App, ClipboardItem, Div, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div,
+    AnyElement, App, ClipboardItem, Div, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Window, div,
 };
 
 use crate::model::Launcher;
+use crate::model::settings::display_path;
 use crate::ui::button::copy_button;
 use crate::ui::icon::{PROTON, icon};
 use crate::ui::kit::{list_row, tip, truncate};
@@ -15,10 +16,19 @@ use crate::ui::theme::{FONT_BODY_SEMIBOLD, REM, TEXT, Typeface};
 const EXCLUSION: &str = "Open [Exclusions](windowsdefender://exclusions) in Windows Security";
 const ARCHIVE: &str =
     "Download the latest `Unstable.7z` from [`#indev-releases`](https://discord.gg/7mR9VxBxWd).";
-const PROTON_STEPS: [&str; 2] = [
-    "Download the Proton build from [`#indev-releases`](https://discord.gg/7mR9VxBxWd)",
-    "Extract it into `~/.local/share/ThrowbackLauncher/bin/proton`",
-];
+const PROTON_BUILD: &str =
+    "Download the Proton build from [`#indev-releases`](https://discord.gg/7mR9VxBxWd)";
+
+fn numbered(
+    name: &'static str,
+    list: [&str; 2],
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    let list = list.into_iter().enumerate();
+    list.map(|(index, step)| inline((name, index), step, STEP, window, cx).into_any_element())
+        .collect()
+}
 
 fn exclusion_steps(paths: Vec<SharedString>, window: &mut Window, cx: &mut App) -> Div {
     let paste = if paths.len() > 1 {
@@ -26,12 +36,7 @@ fn exclusion_steps(paths: Vec<SharedString>, window: &mut Window, cx: &mut App) 
     } else {
         "Click **Add an exclusion** > **Folder** and paste the path below"
     };
-    let list = [EXCLUSION, paste].into_iter().enumerate();
-    let list: Vec<_> = list
-        .map(|(index, step)| {
-            inline(("exclusion", index), step, STEP, window, cx).into_any_element()
-        })
-        .collect();
+    let list = numbered("exclusion", [EXCLUSION, paste], window, cx);
     let rows = paths.into_iter().enumerate().map(|(index, path)| {
         let text = path.clone();
         let copy = move |_: &mut Window, cx: &mut App| {
@@ -77,13 +82,10 @@ pub fn exclusion(
 
 fn proton_steps(window: &mut Window, cx: &mut App) -> Div {
     let intro = "**Y9S2 Heated Metal** only runs on a specific Proton build.";
-    let mut list: Vec<_> = PROTON_STEPS
-        .into_iter()
-        .enumerate()
-        .map(|(index, step)| {
-            inline(("proton-step", index), step, STEP, window, cx).into_any_element()
-        })
-        .collect();
+    let folder = Launcher::handle(cx).read(cx).paths.proton_dir();
+    let folder = display_path(&folder, &resolve(&home()));
+    let extract = format!("Extract it into `{folder}`");
+    let mut list = numbered("proton-step", [PROTON_BUILD, &extract], window, cx);
     let mark = div()
         .flex()
         .items_center()

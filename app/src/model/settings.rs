@@ -84,7 +84,7 @@ fn survey(store: &Store) -> Vec<Library> {
         .collect()
 }
 
-fn display_path(root: &Path, home: &Path) -> String {
+pub fn display_path(root: &Path, home: &Path) -> String {
     match root.strip_prefix(home) {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
         Ok(rest) => Path::new("~").join(rest).to_string_lossy().into_owned(),
