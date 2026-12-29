@@ -3170,6 +3170,16 @@ pub static BUILDS: &[Build] = &[
             network: None,
             flows: None,
         }),
+        end_match: Some(EndMatch {
+            step: Method { function: 0xD484C0, slots: &[0x254F1B0] },
+            manager: 0x61C7418,
+            winner: 0x640,
+            mode: 0x49C1BB0,
+            find: 0x646270,
+            rounds: 0x98,
+            score: 0xF670E0,
+            complete: 0x660ED0,
+        }),
         ..EMPTY
     },
 ];

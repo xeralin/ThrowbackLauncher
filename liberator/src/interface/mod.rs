@@ -2,6 +2,7 @@ mod builds;
 mod cards;
 mod color;
 mod element;
+mod end_match;
 mod events;
 mod flash;
 mod gear;
@@ -29,6 +30,7 @@ use windows_sys::Win32::System::Threading::{CreateThread, Sleep};
 
 use builds::{Build, Pages, Patch, BUILDS};
 use color::Accent;
+pub use end_match::end_match;
 
 pub struct Config {
     pub accent: Option<u32>,
@@ -130,6 +132,7 @@ pub fn apply_patches() {
         hunt::ready();
     }
     quit::enable();
+    end_match::enable();
 }
 
 pub fn update_watermark() {

@@ -327,7 +327,7 @@ static CAPS: [(&str, &str); 12] = [
 ];
 
 static STATE_WRITES: &[(&str, &str, u64, i32, u8, u64)] = &[
-    ("Y1S0_8194013", "EndMatch", 0x5880AA8, 0x66C, 2, 0),
+    ("Y1S0_8194013", "EndMatch", 0x5880AA8, 0x66C, 2, 0xDA0),
     ("Y1S1_8519860", "EndMatch", 0x6443EF8, 0x66C, 2, 0xDB8),
 ];
 
@@ -6899,9 +6899,16 @@ impl Runner {
                 self.apply_match_end();
             }
         } else if self.classic_round_live() && !self.write_state("EndMatch") {
-            self.write_chain("EndMatch", &[1]);
+            self.mark_match_end(true);
             self.write_chain("EndMatchTrigger", &[1]);
-            self.match_end = self.season >= SEASON_Y2S4;
+            self.match_end = self.season >= SEASON_Y2S4
+                || self.season != SEASON_Y1S1 && self.classic_custom_game();
+        }
+    }
+
+    fn mark_match_end(&self, ended: bool) {
+        if !crate::interface::end_match(ended) {
+            self.write_chain("EndMatch", &[u8::from(ended)]);
         }
     }
 
@@ -6941,6 +6948,13 @@ impl Runner {
         }
     }
 
+    fn classic_custom_game(&self) -> bool {
+        self.classic_timer().is_some_and(|timer| {
+            let gm = self.classic_gm(timer);
+            gm != 0 && self.eng.read_u32(gm + timer.matches) & 0x3FFF_FFFF != 0
+        })
+    }
+
     fn gm(&self, game: &GameProfile) -> u64 {
         let at = self.eng.at(game.game_manager);
         match game.dec_gm {
@@ -6976,7 +6990,7 @@ impl Runner {
     fn apply_match_end(&mut self) {
         let Some((game, round)) = self.round_profile() else {
             if !self.classic_round_live() {
-                self.write_chain("EndMatch", &[0]);
+                self.mark_match_end(false);
                 self.match_end = false;
             }
             return;

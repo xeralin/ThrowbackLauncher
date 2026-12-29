@@ -11,6 +11,7 @@ pub struct Build {
     pub watermark: Option<Watermark>,
     pub quit: Option<Quit>,
     pub intro: Option<Intro>,
+    pub end_match: Option<EndMatch>,
 }
 
 const EMPTY: Build = Build {
@@ -24,6 +25,7 @@ const EMPTY: Build = Build {
     watermark: None,
     quit: None,
     intro: None,
+    end_match: None,
 };
 
 pub struct Method {
@@ -212,6 +214,17 @@ pub enum Frame {
 pub enum Object {
     Pointer(u32),
     Inline { ready: u32, offset: u32 },
+}
+
+pub struct EndMatch {
+    pub step: Method,
+    pub manager: u32,
+    pub winner: u32,
+    pub mode: u32,
+    pub find: u32,
+    pub rounds: u32,
+    pub score: u32,
+    pub complete: u32,
 }
 
 pub struct Quit {

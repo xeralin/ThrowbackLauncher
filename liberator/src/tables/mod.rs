@@ -93,6 +93,7 @@ pub struct ClassicTimer {
     pub global: u64,
     pub role: u64,
     pub state: u64,
+    pub matches: u64,
     pub now: u64,
     pub start: u64,
     pub end: u64,
