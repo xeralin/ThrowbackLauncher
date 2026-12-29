@@ -7,6 +7,7 @@ mod flash;
 mod gear;
 mod home;
 mod hunt;
+mod intro;
 mod mem;
 mod quit;
 mod step;
@@ -170,6 +171,7 @@ fn hook() {
         let started = STARTED.load(Ordering::Acquire);
         let set = [
             flash::hook(),
+            intro::hook(),
             tree::hook(),
             hunt::hook(),
             watermark::hook(),

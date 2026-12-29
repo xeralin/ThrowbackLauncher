@@ -10,6 +10,7 @@ pub struct Build {
     pub events: Option<Events>,
     pub watermark: Option<Watermark>,
     pub quit: Option<Quit>,
+    pub intro: Option<Intro>,
 }
 
 const EMPTY: Build = Build {
@@ -22,6 +23,7 @@ const EMPTY: Build = Build {
     events: None,
     watermark: None,
     quit: None,
+    intro: None,
 };
 
 pub struct Method {
@@ -210,5 +212,13 @@ pub struct Quit {
     pub play_slot: u32,
     pub play_blocks: u32,
     pub moving: u32,
+}
+
+pub struct Intro {
+    pub ended: Method,
+    pub load_tab: u32,
+    pub menu: u32,
+    pub open: u32,
+    pub loader: u32,
 }
 include!("../tables/interface.rs");

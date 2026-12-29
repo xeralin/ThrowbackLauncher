@@ -3073,6 +3073,13 @@ pub static BUILDS: &[Build] = &[
             network: None,
             flows: None,
         }),
+        intro: Some(Intro {
+            ended: Method { function: 0xCF6440, slots: &[0x251DD88] },
+            load_tab: 0xCF5840,
+            menu: 0x646DDB0,
+            open: 0x440,
+            loader: 0xA18,
+        }),
         ..EMPTY
     },
     Build {
