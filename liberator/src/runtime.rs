@@ -332,6 +332,13 @@ static STATE_WRITES: &[(&str, &str, u64, i32, u8, u64)] = &[
 ];
 
 static INIT_BYTES: &[(&str, u64, u8)] = &[("Y8S3_62486471", 0x7FCA406, 0)];
+static SHOOTING_RANGE: &[(&str, u64, u64, u64)] = &[
+    ("Y10S4_101173381", 0x1657CF78, 0x88EDF0, 0x3532A0),
+    ("Y10S4_101173381", 0x1657CDD8, 0x57FD0, 0xFCE30),
+    ("Y11S1_108519331", 0x12CC1560, 0x568A0, 0x5A9D0),
+    ("Y11S2_114706078", 0x10504298, 0x57B10, 0xD1E70),
+    ("Y11S3_118144515", 0x12B37B58, 0xC53B0, 0x89530),
+];
 
 static IMAGE_KEY: AtomicU64 = AtomicU64::new(0);
 static PEB_KEY: AtomicU64 = AtomicU64::new(0);
@@ -7838,6 +7845,12 @@ impl Runner {
                 self.eng.arm_warmup_gate(site);
             }
             crate::interface::apply_patches();
+            for &(build, slot, old, new) in SHOOTING_RANGE {
+                if build == self.build {
+                    let [slot, old, new] = [slot, old, new].map(|offset| self.eng.at(offset));
+                    crate::interface::replace(slot, old, new);
+                }
+            }
             self.patched = true;
         }
         for (build, offset, value) in INIT_BYTES {

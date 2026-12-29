@@ -31,6 +31,7 @@ use windows_sys::Win32::System::Threading::{CreateThread, Sleep};
 use builds::{Build, Pages, Patch, BUILDS};
 use color::Accent;
 pub use end_match::end_match;
+pub use mem::replace;
 
 pub struct Config {
     pub accent: Option<u32>,
