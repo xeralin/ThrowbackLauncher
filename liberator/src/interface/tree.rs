@@ -1,14 +1,11 @@
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::builds::{Tree, TreeHook};
 use super::mem::Plain;
-use super::{at, context, hunt, in_image, mem, menu_since, menu_up, quiet, ticks};
+use super::{at, context, in_image, mem, menu_up, quiet};
 
 const COUNT: u32 = 0x3FFF_FFFF;
-const EARLY_MS: u32 = 300;
-const LATE_MS: u32 = 2000;
-const SETTLED_MS: u32 = 20000;
 
 type Fill = unsafe extern "system" fn(u64, u64, u64, u64) -> u64;
 
@@ -55,7 +52,8 @@ static CUSTOM_GAME: Wrapped = Wrapped::new();
 static LOCAL: Wrapped = Wrapped::new();
 static LOCAL_CLASS: AtomicU64 = AtomicU64::new(0);
 static MULTIPLAYER: Wrapped = Wrapped::new();
-static SCANNED: AtomicU32 = AtomicU32::new(0);
+static BUILD: AtomicU64 = AtomicU64::new(0);
+static SET: AtomicBool = AtomicBool::new(false);
 static ROOTS: [AtomicU64; 16] = [const { AtomicU64::new(0) }; 16];
 static NEXT_ROOT: AtomicU32 = AtomicU32::new(0);
 static MUTED: Mutex<[(u64, u64); 8]> = Mutex::new([(0, 0); 8]);
@@ -74,11 +72,11 @@ fn pairs() -> MutexGuard<'static, Pairs> {
     PAIRS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn vector(at: u64) -> Option<(u64, u32)> {
+pub fn vector(at: u64) -> Option<(u64, u32)> {
     Some((mem::read(at)?, mem::read::<u32>(at + 8)? & COUNT))
 }
 
-fn shorten(at: u64, len: u32) {
+pub fn shorten(at: u64, len: u32) {
     if let Some(old) = mem::read::<u32>(at + 8) {
         mem::write(at + 8, old & !COUNT | len);
     }
@@ -122,19 +120,41 @@ fn dropped(entry: u64) -> bool {
     mem::read::<u64>(entry).is_some_and(|class| tree().drop.iter().any(|&drop| class == at(drop)))
 }
 
-pub fn setup() -> Option<u64> {
-    let tree = context().build.tree.as_ref()?;
-    let TreeHook::Fill(slot) = tree.hook else {
-        return None;
+pub fn hook() -> bool {
+    let Some(tree) = &context().build.tree else {
+        return true;
     };
-    let root_fill = mem::read::<u64>(at(tree.root) + u64::from(slot))?;
-    let fill = mem::read::<u64>(at(tree.custom_game) + u64::from(slot))?;
-    let code = |address: u64| address > context().base + 0x1000 && in_image(address);
-    if !code(root_fill) || !code(fill) {
-        return None;
+    SET.load(Ordering::Relaxed) || {
+        let set = match &tree.hook {
+            TreeHook::Builder(method) => {
+                BUILD.store(method.original() as u64, Ordering::Relaxed);
+                method.hook(build as Fill as usize)
+            }
+            TreeHook::Fill(slot) => fill(tree, *slot).is_some(),
+        };
+        SET.store(set, Ordering::Relaxed);
+        set
     }
+}
+
+fn fill(tree: &Tree, slot: u32) -> Option<()> {
+    let entry = at(tree.root) + u64::from(slot);
+    let code = |entry: u64| {
+        mem::read::<u64>(entry)
+            .filter(|&address| address > context().base + 0x1000 && in_image(address))
+    };
+    let root_fill = code(entry)?;
+    code(at(tree.custom_game) + u64::from(slot))?;
     CUSTOM_GAME.wrap(at(tree.custom_game), slot, custom_game_fill)?;
-    Some(root_fill)
+    BUILD.store(root_fill, Ordering::Relaxed);
+    mem::replace(entry, root_fill, build as Fill as usize as u64).then_some(())
+}
+
+unsafe extern "system" fn build(this: u64, a: u64, b: u64, c: u64) -> u64 {
+    let original: Fill = core::mem::transmute(BUILD.load(Ordering::Relaxed) as usize);
+    let result = original(this, a, b, c);
+    quiet(|| built(this));
+    result
 }
 
 unsafe extern "system" fn custom_game_fill(this: u64, a: u64, b: u64, c: u64) -> u64 {
@@ -142,7 +162,7 @@ unsafe extern "system" fn custom_game_fill(this: u64, a: u64, b: u64, c: u64) ->
     quiet(|| {
         drop_walk(this, 0, &mut pairs());
         if tree().local_portal.is_some() {
-            apply(true);
+            apply();
         }
     });
     result
@@ -455,27 +475,6 @@ fn mute_tree(entry: u64, keep: u64, depth: u32) {
     }
 }
 
-fn mark_tree(node: u64, depth: u32) {
-    let Some((slots, len)) = list(node) else {
-        return;
-    };
-    if len == 0 || len > 32 || !mem::readable(slots, 8 * u64::from(len)) {
-        return;
-    }
-    for index in 0..u64::from(len) {
-        let Some(entry) = mem::read::<u64>(slots + 8 * index) else {
-            return;
-        };
-        if !mem::readable(entry, 0x80) || hunt::mark(entry) {
-            continue;
-        }
-        let class = mem::read::<u64>(entry);
-        if depth < 3 && class.is_some_and(|class| class > context().base && in_image(class)) {
-            mark_tree(entry, depth + 1);
-        }
-    }
-}
-
 fn edit_root(root: u64, pairs: &mut Pairs) {
     if tree().multiplayer.is_some() {
         if let Some((slots, len)) = list(root) {
@@ -494,9 +493,6 @@ fn edit_root(root: u64, pairs: &mut Pairs) {
     }
     drop_walk(root, 0, pairs);
     local_for_custom_game(root);
-    if hunt::ready() {
-        mark_tree(root, 0);
-    }
 }
 
 fn learn(root: u64) {
@@ -509,28 +505,15 @@ fn learn(root: u64) {
     }
 }
 
-pub fn apply(now: bool) {
-    let Some(tree) = &context().build.tree else {
-        return;
-    };
-    let ticks = ticks();
-    let pace = match menu_since() {
-        Some(up) if up > SETTLED_MS => LATE_MS,
-        _ => EARLY_MS,
-    };
-    if !now && ticks.wrapping_sub(SCANNED.load(Ordering::Relaxed)) < pace {
-        return;
-    }
-    SCANNED.store(ticks, Ordering::Relaxed);
-    if now {
-        let mut found = 0;
-        mem::objects(at(tree.root), at(tree.root), |object| {
-            if found < 8 {
-                learn(object);
-                found += 1;
-            }
-        });
-    }
+fn apply() {
+    let tree = tree();
+    let mut found = 0;
+    mem::objects(at(tree.root), at(tree.root), |object| {
+        if found < 8 {
+            learn(object);
+            found += 1;
+        }
+    });
     let mut pairs = pairs();
     for slot in &ROOTS {
         let root = slot.load(Ordering::Relaxed);
@@ -540,13 +523,13 @@ pub fn apply(now: bool) {
     }
 }
 
-pub fn built(object: u64) {
+fn built(object: u64) {
     let tree = tree();
     if mem::readable(object, 0x80) && mem::read::<u64>(object) == Some(at(tree.root)) {
         learn(object);
         edit_root(object, &mut pairs());
     } else {
-        apply(true);
+        apply();
     }
     if matches!(tree.hook, TreeHook::Builder(_)) {
         menu_up();

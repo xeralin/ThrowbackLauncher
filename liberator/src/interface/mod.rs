@@ -10,25 +10,21 @@ mod hunt;
 mod mem;
 mod step;
 mod topbar;
-mod trap;
 mod tree;
 mod watermark;
 
 use core::ffi::c_void;
 use core::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::CloseHandle;
-use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
-use windows_sys::Win32::System::Threading::{
-    CreateThread, GetCurrentThread, SetThreadPriority, Sleep, THREAD_PRIORITY_BELOW_NORMAL,
-};
+use windows_sys::Win32::System::Threading::{CreateThread, Sleep};
 
-use builds::{Build, LoneWolf, Pages, Patch, Start, TreeHook, BUILDS};
+use builds::{Build, Pages, Patch, BUILDS};
 use color::Accent;
 
 pub struct Config {
@@ -45,6 +41,7 @@ pub(crate) struct Context {
 
 static CONTEXT: OnceLock<Context> = OnceLock::new();
 static MENU_UP: AtomicU32 = AtomicU32::new(0);
+static STARTED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn context() -> &'static Context {
     CONTEXT.get().unwrap()
@@ -83,6 +80,7 @@ pub(crate) fn quiet(work: impl FnOnce()) {
 }
 
 pub fn attach(config: Config) {
+    mem::init();
     let base = unsafe { GetModuleHandleW(core::ptr::null()) } as u64;
     let Some(build) =
         image_size(base).and_then(|size| BUILDS.iter().find(|build| build.image_size == size))
@@ -98,9 +96,8 @@ pub fn attach(config: Config) {
     if CONTEXT.set(context).is_err() {
         return;
     }
-    mem::init();
-    trap::install();
-    spawn(work);
+    mem::guard();
+    spawn(hook);
     spawn(events::run);
 }
 
@@ -117,16 +114,17 @@ fn spawn(work: fn()) {
     };
 }
 
-pub fn thread_attach() {
-    trap::thread_started();
-}
-
 pub fn apply_patches() {
     let Some(context) = CONTEXT.get() else {
         return;
     };
+    STARTED.store(true, Ordering::Release);
+    let mut done = true;
     for patch in context.build.patches {
-        patched(patch);
+        done &= patched(patch);
+    }
+    if done {
+        hunt::ready();
     }
 }
 
@@ -164,157 +162,29 @@ pub(crate) fn sections() -> impl Iterator<Item = Section> {
     })
 }
 
-fn work() {
-    let build = context().build;
-    match &build.pages {
-        Some(pages) => {
-            if unpacked(pages) {
-                trap::set_return(at(pages.step));
-                watch_pages(build);
-            }
-        }
-        None => watch_flash(build),
-    }
-}
-
-fn unpacked(pages: &Pages) -> bool {
-    let mut code = [0; 8];
-    let code = &mut code[..pages.prologue.len()];
-    for _ in 0..20000 {
-        if mem::copy(at(pages.step), code) && code == pages.prologue {
-            return true;
+fn hook() {
+    let pages = |pages| step::hook(pages) && color::hook(pages);
+    loop {
+        let started = STARTED.load(Ordering::Acquire);
+        let set = [
+            flash::hook(),
+            tree::hook(),
+            hunt::hook(),
+            watermark::hook(),
+            context().build.pages.as_ref().is_none_or(pages),
+        ];
+        if started || !set.contains(&false) {
+            return;
         }
         unsafe { Sleep(1) };
-    }
-    false
-}
-
-fn breakpoints(build: &Build) {
-    let start = build.hunt.as_ref().and_then(|hunt| hunt.start.as_ref());
-    let lone_wolf = build.hunt.as_ref().and_then(|hunt| hunt.lone_wolf.as_ref());
-    if let Some(start) = start {
-        trap::set(1, at(start_at(start)));
-    }
-    if let Some(lone_wolf) = lone_wolf {
-        trap::set(3, at(lone_wolf_at(lone_wolf)));
-    }
-    if let Some(watermark) = &build.watermark {
-        trap::set(2, at(watermark.hook));
-    }
-    trap::arm_threads();
-}
-
-fn lone_wolf_at(lone_wolf: &LoneWolf) -> u32 {
-    match *lone_wolf {
-        LoneWolf::Jump(at, _) | LoneWolf::NotEqual(at) => at,
-    }
-}
-
-fn start_at(start: &Start) -> u32 {
-    match *start {
-        Start::Request { at, .. }
-        | Start::Session { at, .. }
-        | Start::Card { at, .. }
-        | Start::Local { at, .. } => at,
     }
 }
 
 pub(crate) fn patched(patch: &Patch) -> bool {
     let address = at(patch.at);
-    let mut held = [0u8; 8];
+    let mut held = [0u8; 48];
     let held = &mut held[..patch.bytes.len().max(patch.expect.len())];
     mem::copy(address, held)
         && (held.starts_with(patch.bytes)
             || held.starts_with(patch.expect) && mem::patch(address, patch.bytes))
-}
-
-fn housekeep() {
-    hunt::network();
-    hunt::unlock();
-    hunt::flows();
-    tree::apply(false);
-}
-
-fn watch_pages(build: &'static Build) {
-    breakpoints(build);
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
-    if build.flash.is_some() {
-        spawn(flash::walk);
-    }
-    loop {
-        unsafe { Sleep(100) };
-        housekeep();
-        if let Some(accent) = context().accent {
-            color::late(accent);
-        }
-    }
-}
-
-fn watch_flash(build: &'static Build) {
-    let hook = build.tree.as_ref().map(|tree| &tree.hook);
-    let mut filled = false;
-    match hook {
-        Some(&TreeHook::Builder(builder)) => trap::set_return(at(builder)),
-        Some(TreeHook::Fill(_)) => {
-            for _ in 0..2000 {
-                if let Some(fill) = tree::setup() {
-                    trap::set_return(fill);
-                    filled = true;
-                    break;
-                }
-                unsafe { Sleep(5) };
-            }
-        }
-        None => {}
-    }
-    hunt::unlock();
-    breakpoints(build);
-    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
-    spawn(flash::walk);
-    let mut tick = 0u32;
-    loop {
-        tick = tick.wrapping_add(1);
-        unsafe { Sleep(30) };
-        if tick.is_multiple_of(8) {
-            housekeep();
-            if !filled && matches!(hook, Some(TreeHook::Fill(_))) {
-                filled = tree::setup().is_some();
-            }
-        }
-        let alive = flash::tiles();
-        if alive > 0 {
-            menu_up();
-        }
-    }
-}
-
-unsafe fn reached(address: u64, context: &mut CONTEXT) -> bool {
-    let build = self::context().build;
-    if let Some(watermark) = build
-        .watermark
-        .as_ref()
-        .filter(|watermark| address == at(watermark.hook))
-    {
-        watermark::frame(watermark, context);
-        return true;
-    }
-    let hunt = build.hunt.as_ref();
-    if let Some(lone_wolf) = hunt
-        .and_then(|hunt| hunt.lone_wolf.as_ref())
-        .filter(|&lone_wolf| address == at(lone_wolf_at(lone_wolf)))
-    {
-        return hunt::lone_wolf(lone_wolf, context);
-    }
-    match hunt.and_then(|hunt| hunt.start.as_ref()) {
-        Some(start) if address == at(start_at(start)) => hunt::start(start, context),
-        _ => true,
-    }
-}
-
-fn returned(object: u64) {
-    if context().build.pages.is_none() {
-        tree::built(object);
-    } else if object != 0 {
-        step::after(object);
-    }
 }

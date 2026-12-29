@@ -1,3 +1,5 @@
+use super::{at, mem};
+
 pub struct Build {
     pub image_size: u32,
     pub patches: &'static [Patch],
@@ -9,9 +11,46 @@ pub struct Build {
     pub watermark: Option<Watermark>,
 }
 
+const EMPTY: Build = Build {
+    image_size: 0,
+    patches: &[],
+    pages: None,
+    flash: None,
+    tree: None,
+    hunt: None,
+    events: None,
+    watermark: None,
+};
+
+pub struct Method {
+    pub function: u32,
+    pub slots: &'static [u32],
+}
+
+impl Method {
+    pub fn original(&self) -> usize {
+        at(self.function) as usize
+    }
+
+    pub fn hook(&self, hook: usize) -> bool {
+        self.slots
+            .iter()
+            .all(|&slot| mem::replace(at(slot), at(self.function), hook as u64))
+    }
+}
+
+pub struct Animation {
+    pub start: Method,
+    pub restart: Method,
+    pub assign: Method,
+}
+
 pub struct Pages {
-    pub step: u32,
-    pub prologue: &'static [u8],
+    pub show: Method,
+    pub tint: Method,
+    pub label_tint: Method,
+    pub blend: Option<Animation>,
+    pub multiply: Option<Method>,
     pub state: u32,
     pub document: u32,
     pub root_slot: u32,
@@ -26,23 +65,15 @@ pub struct Pages {
     pub label_text: u32,
     pub label_via: Option<u32>,
     pub label_wide: bool,
-    pub colors: Colors,
     pub upper: i32,
     pub kids: i32,
     pub third: i32,
-    pub repaint: u64,
-}
-
-pub enum Colors {
-    Old { class2: u32 },
-    New { class: u32, class2: u32 },
 }
 
 pub struct Flash {
     pub node: u32,
     pub string: u32,
-    pub objects: u32,
-    pub movie: u32,
+    pub draw: u32,
     pub tabs_off: u32,
     pub home: bool,
 }
@@ -61,56 +92,28 @@ pub struct Tree {
 }
 
 pub enum TreeHook {
-    Builder(u32),
+    Builder(Method),
     Fill(u32),
 }
 
 pub struct Hunt {
-    pub unlock: Option<Unlock>,
-    pub start: Option<Start>,
-    pub lone_wolf: Option<LoneWolf>,
+    pub locks: &'static [Lock],
+    pub session: Option<Method>,
+    pub card: Option<Card>,
     pub network: Option<Network>,
     pub flows: Option<Flows>,
 }
 
-pub struct Unlock {
-    pub class: u32,
+pub struct Lock {
     pub slot: u32,
-    pub slot2: Option<u32>,
-    pub none: u32,
-    pub class2: Option<(u32, u32)>,
+    pub locked: u32,
+    pub open: u32,
 }
 
-pub enum LoneWolf {
-    Jump(u32, u32),
-    NotEqual(u32),
-}
-
-pub enum Start {
-    Request {
-        at: u32,
-        from: u32,
-        to: u32,
-    },
-    Session {
-        at: u32,
-        params: u32,
-    },
-    Card {
-        at: u32,
-        to: u32,
-    },
-    Local {
-        at: u32,
-        kind: u32,
-        to: u32,
-        mode: Register,
-    },
-}
-
-pub enum Register {
-    Rbx,
-    R14,
+pub struct Card {
+    pub open: Method,
+    pub chosen: u32,
+    pub start: u32,
 }
 
 pub struct Network {
@@ -183,10 +186,15 @@ pub struct Gate {
 }
 
 pub struct Watermark {
-    pub hook: u32,
+    pub frame: Frame,
     pub object: Object,
     pub vtable: u32,
     pub update: u32,
+}
+
+pub enum Frame {
+    Method(Method),
+    Global(u32),
 }
 
 pub enum Object {

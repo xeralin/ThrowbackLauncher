@@ -1,19 +1,20 @@
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT;
-
-use super::builds::{Home, Hunt, LoneWolf, Register, Start, Unlock};
-use super::{at, context, flash, in_image, mem, ticks};
+use super::builds::{Card, Home, Hunt};
+use super::{at, context, mem, ticks};
 
 const COUNT: u32 = 0x3FFF_FFFF;
-const SCAN_MS: u32 = 2000;
+const LOOK_MS: u32 = 240;
 const RETRY_MS: u32 = 8000;
-const LONE_WOLF: u64 = 5;
+const LONE_WOLF: u32 = 5;
 const LOCAL_SESSION: u32 = 2;
 const OFFLINE: u32 = 0x80;
-const ZERO: u32 = 0x40;
+const PARAMS: u64 = 0x80;
+const CHOICE: u64 = 0x480;
+
+type Operation = unsafe extern "system" fn(u64) -> u64;
 
 #[repr(align(16))]
 struct Results(UnsafeCell<[[u8; 0x80]; 8]>);
@@ -23,10 +24,10 @@ unsafe impl Sync for Results {}
 #[repr(align(16))]
 struct Params([u8; 0x40]);
 
-static COPIES: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-static SCANNED: AtomicU32 = AtomicU32::new(0);
+static READY: AtomicBool = AtomicBool::new(false);
+static OPEN: AtomicBool = AtomicBool::new(false);
+static LOOKED: AtomicU32 = AtomicU32::new(0);
 static TRIED: AtomicU32 = AtomicU32::new(0);
-static SESSION: AtomicBool = AtomicBool::new(false);
 static RESULTS: Results = Results(UnsafeCell::new([[0; 0x80]; 8]));
 static RESULT: AtomicU32 = AtomicU32::new(0);
 
@@ -34,122 +35,70 @@ fn hunt() -> Option<&'static Hunt> {
     context().build.hunt.as_ref()
 }
 
-fn table() -> Option<&'static Unlock> {
-    hunt()?.unlock.as_ref()
+fn card() -> Option<&'static Card> {
+    hunt()?.card.as_ref()
 }
 
-pub fn ready() -> bool {
-    COPIES[0].load(Ordering::Relaxed) != 0
+pub fn hook() -> bool {
+    let session = hunt().and_then(|hunt| hunt.session.as_ref());
+    session.is_none_or(|session| session.hook(create as Operation as usize))
+        && card().is_none_or(|card| card.open.hook(opened as Operation as usize))
 }
 
-fn session() -> bool {
-    SESSION.load(Ordering::Relaxed) || hunt().is_some_and(|hunt| hunt.network.is_none())
+pub fn ready() {
+    READY.store(true, Ordering::Release);
+    if hunt().is_some_and(|hunt| hunt.network.is_none()) {
+        open();
+    }
 }
 
-pub fn mark(entry: u64) -> bool {
-    let class = mem::read::<u64>(entry);
-    let copy = COPIES[0].load(Ordering::Relaxed);
-    let Some(unlock) = table()
-        .filter(|unlock| copy != 0 && (class == Some(at(unlock.class)) || class == Some(copy)))
-    else {
-        return false;
+fn open() {
+    if OPEN.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    for lock in hunt().map_or(&[][..], |hunt| hunt.locks) {
+        mem::replace(at(lock.slot), at(lock.locked), at(lock.open));
+    }
+}
+
+unsafe extern "system" fn create(operation: u64) -> u64 {
+    if let Some(session) = mem::pointer(operation + PARAMS) {
+        if mem::read::<u32>(session + 0x20) == Some(LOCAL_SESSION) {
+            mem::set(session + 0x28, OFFLINE);
+        }
+    }
+    let session = hunt().and_then(|hunt| hunt.session.as_ref()).unwrap();
+    let original: Operation = core::mem::transmute(session.original());
+    original(operation)
+}
+
+unsafe extern "system" fn opened(page: u64) -> u64 {
+    let card = card().unwrap();
+    flows();
+    let original: Operation = core::mem::transmute(card.open.original());
+    let result = original(page);
+    let chosen_by = |page: u64| {
+        let model = mem::pointer(mem::pointer(page + 0x18)?)?;
+        Some(mem::pointer(model + CHOICE + 8)? + 0x28)
     };
-    if class != Some(copy) {
-        mem::write(entry, copy);
+    if let Some(receiver) = chosen_by(page) {
+        mem::swap(
+            receiver,
+            at(card.chosen),
+            chosen as Operation as usize as u64,
+        );
     }
-    children(entry, unlock);
-    true
+    result
 }
 
-fn children(entry: u64, unlock: &Unlock) {
-    let (Some((class, _)), copy @ 1..) = (unlock.class2, COPIES[1].load(Ordering::Relaxed)) else {
-        return;
-    };
-    let class = at(class);
-    for offset in (8..0x200).step_by(8) {
-        let Some(pointer) = mem::read::<u64>(entry + offset) else {
-            return;
-        };
-        if !mem::readable(pointer, 0x40) {
-            continue;
-        }
-        if mem::read::<u64>(pointer) == Some(class) {
-            mem::write(pointer, copy);
-            continue;
-        }
-        for index in 0..8 {
-            let Some(child) = mem::read::<u64>(pointer + 8 * index) else {
-                break;
-            };
-            if !mem::readable(child, 8) {
-                break;
-            }
-            if mem::read::<u64>(child) == Some(class) {
-                mem::write(child, copy);
-            }
-        }
-    }
+unsafe extern "system" fn chosen(page: u64) -> u64 {
+    let start: unsafe extern "system" fn(u64, u32) -> u64 =
+        core::mem::transmute(at(card().unwrap().start) as usize);
+    start(page, LONE_WOLF)
 }
 
-fn prepare(unlock: &Unlock) -> bool {
-    let wanted = [Some((unlock.class, unlock.slot)), unlock.class2];
-    for (index, wanted) in wanted.into_iter().enumerate() {
-        let Some((class, slot)) = wanted else {
-            continue;
-        };
-        if COPIES[index].load(Ordering::Relaxed) != 0 {
-            continue;
-        }
-        let class = at(class);
-        if !mem::read::<u64>(class).is_some_and(in_image) {
-            return false;
-        }
-        let Some(copy) = mem::class_copy(class) else {
-            return false;
-        };
-        mem::write(copy + u64::from(slot), at(unlock.none));
-        if let (0, Some(slot)) = (index, unlock.slot2) {
-            mem::write(copy + u64::from(slot), at(unlock.none));
-        }
-        COPIES[index].store(copy, Ordering::Relaxed);
-    }
-    true
-}
-
-pub fn unlock() {
-    if !session() {
-        return;
-    }
-    let now = ticks();
-    if now.wrapping_sub(SCANNED.load(Ordering::Relaxed)) < SCAN_MS {
-        return;
-    }
-    SCANNED.store(now, Ordering::Relaxed);
-    let Some(unlock) = table().filter(|&unlock| prepare(unlock)) else {
-        return;
-    };
-    if context().build.tree.is_some() {
-        return;
-    }
-    let (class, copy) = (at(unlock.class), COPIES[0].load(Ordering::Relaxed));
-    let mut entries = [0; 32];
-    let mut found = 0;
-    mem::objects(class, copy, |object| {
-        if found < entries.len() {
-            entries[found] = object;
-            found += 1;
-        }
-    });
-    for &entry in &entries[..found] {
-        if mem::read::<u64>(entry) == Some(class) {
-            mem::write(entry, copy);
-        }
-        children(entry, unlock);
-    }
-}
-
-pub fn flows() -> Option<()> {
-    let flows = hunt()?.flows.as_ref().filter(|_| session())?;
+fn flows() -> Option<()> {
+    let flows = hunt()?.flows.as_ref()?;
     let service = mem::read::<u64>(at(flows.service))?;
     let list = service + u64::from(flows.array);
     let array =
@@ -180,13 +129,20 @@ pub fn flows() -> Option<()> {
     Some(())
 }
 
-pub fn network() {
+pub fn drawn(home: bool) {
     let Some(network) = hunt().and_then(|hunt| hunt.network.as_ref()) else {
         return;
     };
-    let menu = flash::tiles() > 0;
-    let tried = TRIED.load(Ordering::Relaxed);
-    if !menu && (tried == 0 || session()) {
+    if !home && (TRIED.load(Ordering::Relaxed) == 0 || OPEN.load(Ordering::Relaxed)) {
+        return;
+    }
+    let now = ticks();
+    let looked = LOOKED.load(Ordering::Relaxed);
+    if now.wrapping_sub(looked) < LOOK_MS
+        || LOOKED
+            .compare_exchange(looked, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
         return;
     }
     let done = mem::attempt(|| unsafe {
@@ -204,13 +160,17 @@ pub fn network() {
                 .is_some_and(|count| count & 0xFFFF != 0),
         };
         if present {
-            SESSION.store(true, Ordering::Relaxed);
+            let done = || hunt().is_some_and(|hunt| hunt.flows.is_none()) || flows().is_some();
+            if READY.load(Ordering::Acquire) && done() {
+                open();
+            }
             return;
         }
-        if !menu || ticks().wrapping_sub(tried) < RETRY_MS {
+        let tried = TRIED.load(Ordering::Relaxed);
+        if !home || tried != 0 && now.wrapping_sub(tried) < RETRY_MS {
             return;
         }
-        TRIED.store(ticks(), Ordering::Relaxed);
+        TRIED.store(now.max(1), Ordering::Relaxed);
         let mut params = Params([0; 0x40]);
         let params = params.0.as_mut_ptr();
         let result = RESULTS
@@ -252,69 +212,6 @@ pub fn network() {
         }
     });
     if !done {
-        TRIED.store(ticks(), Ordering::Relaxed);
-    }
-}
-
-pub fn start(start: &Start, context: &mut CONTEXT) -> bool {
-    match *start {
-        Start::Request { from, to, .. } => {
-            let kind = context.Rdx + 0x10;
-            if mem::readable(context.Rdx, 0x20) && mem::read::<u32>(kind) == Some(from) {
-                mem::write(kind, to);
-            }
-        }
-        Start::Session { params, .. } => {
-            let session = mem::read::<u64>(context.Rcx + u64::from(params))
-                .filter(|&session| mem::readable(session, 0x30));
-            if let Some(session) = session {
-                if mem::read::<u32>(session + 0x20) == Some(LOCAL_SESSION) {
-                    mem::set(session + 0x28, OFFLINE);
-                }
-            }
-        }
-        Start::Card { at: call, to } => {
-            let page = mem::read::<u64>(context.R8 + 0x10);
-            if let (true, Some(1), Some(page)) = (
-                mem::readable(context.R8, 0x20),
-                mem::read::<u8>(context.R8 + 0x18),
-                page,
-            ) {
-                context.Rcx = page;
-                context.Rdx = LONE_WOLF;
-                context.Rsp -= 8;
-                mem::write(context.Rsp, at(call) + 5);
-                context.Rip = at(to);
-                return false;
-            }
-        }
-        Start::Local {
-            kind, to, ref mode, ..
-        } => {
-            let kind = mem::read::<u8>(context.Rcx + u64::from(kind));
-            if kind.map(u64::from) == Some(LONE_WOLF) {
-                let mode = match mode {
-                    Register::Rbx => &mut context.Rbx,
-                    Register::R14 => &mut context.R14,
-                };
-                *mode = u64::from(LOCAL_SESSION);
-                context.Rip = at(to);
-                return false;
-            }
-        }
-    }
-    true
-}
-
-pub fn lone_wolf(lone_wolf: &LoneWolf, context: &mut CONTEXT) -> bool {
-    match *lone_wolf {
-        LoneWolf::Jump(_, to) => {
-            context.Rip = at(to);
-            false
-        }
-        LoneWolf::NotEqual(_) => {
-            context.EFlags &= !ZERO;
-            true
-        }
+        TRIED.store(now.max(1), Ordering::Relaxed);
     }
 }

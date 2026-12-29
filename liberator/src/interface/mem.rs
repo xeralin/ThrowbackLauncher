@@ -3,16 +3,16 @@ use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::ops::Range;
 use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU64, Ordering};
-use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_GUARD_PAGE, EXCEPTION_IN_PAGE_ERROR,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    WriteProcessMemory, CONTEXT, EXCEPTION_RECORD,
+    AddVectoredExceptionHandler, WriteProcessMemory, CONTEXT, EXCEPTION_CONTINUE_EXECUTION,
+    EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, EXCEPTION_RECORD,
 };
 use windows_sys::Win32::System::Memory::{
-    VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_PRIVATE, MEM_RELEASE, MEM_RESERVE,
+    VirtualAlloc, VirtualFree, VirtualProtectEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE,
     PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
 };
 use windows_sys::Win32::System::Threading::{
@@ -21,8 +21,6 @@ use windows_sys::Win32::System::Threading::{
 
 use crate::own::{self, HEAPS};
 
-const CHUNK: usize = 1 << 18;
-const WINDOW: usize = 1 << 12;
 const USER_SPACE: Range<u64> = 0x10000..0x7FFF_FFFF_0000;
 
 global_asm!(
@@ -176,7 +174,6 @@ extern "C" {
 }
 
 static WRITER: AtomicIsize = AtomicIsize::new(0);
-static BUFFER: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 static TRIES: [Try; 8] = [const {
     Try {
         thread: AtomicU32::new(0),
@@ -205,6 +202,18 @@ pub struct Region {
     pub committed: bool,
     pub readable: bool,
     pub heap: bool,
+}
+
+unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+    if recover(&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) {
+        EXCEPTION_CONTINUE_EXECUTION
+    } else {
+        EXCEPTION_CONTINUE_SEARCH
+    }
+}
+
+pub fn guard() {
+    unsafe { AddVectoredExceptionHandler(1, Some(handler)) };
 }
 
 pub fn init() {
@@ -288,6 +297,29 @@ pub fn patch(address: u64, bytes: &[u8]) -> bool {
     done != 0 && written == bytes.len()
 }
 
+pub fn replace(address: u64, old: u64, new: u64) -> bool {
+    let value = read::<u64>(address);
+    value == Some(new)
+        || value == Some(old)
+            && protect(address, PAGE_READWRITE)
+                .is_some_and(|held| write(address, new) && protect(address, held).is_some())
+}
+
+fn protect(entry: u64, to: u32) -> Option<u32> {
+    let writer = WRITER.load(Ordering::Relaxed) as *mut c_void;
+    let mut held = 0;
+    let done = unsafe {
+        VirtualProtectEx(
+            writer,
+            entry as *const c_void,
+            size_of::<u64>(),
+            to,
+            &mut held,
+        )
+    };
+    (done != 0).then_some(held)
+}
+
 pub fn class_copy(class: u64) -> Option<u64> {
     const LEN: usize = 0x800;
     let memory = unsafe {
@@ -343,9 +375,7 @@ pub fn region(address: u64) -> Option<Region> {
                     | PAGE_EXECUTE_READWRITE
                     | PAGE_WRITECOPY
             ),
-        heap: found.State == MEM_COMMIT
-            && found.Type == MEM_PRIVATE
-            && found.Protect == PAGE_READWRITE,
+        heap: own::is_heap(&found),
     })
 }
 
@@ -419,26 +449,7 @@ pub fn objects(first: u64, second: u64, mut found: impl FnMut(u64)) {
     });
 }
 
-pub fn scan(window: usize, mut found: impl FnMut(u64, &[u8], usize)) {
-    let Ok(mut chunk) = BUFFER.try_lock() else {
-        return;
-    };
-    chunk.resize(CHUNK + WINDOW, 0);
-    let window = window.min(WINDOW);
-    for region in regions(HEAPS) {
-        let mut at = region.start;
-        while at < region.end {
-            let len = ((region.end - at) as usize).min(CHUNK + window);
-            if !copy(at, &mut chunk[..len]) {
-                break;
-            }
-            found(at, &chunk[..len], len.min(CHUNK));
-            at += CHUNK as u64;
-        }
-    }
-}
-
-pub(super) unsafe fn recover(record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> bool {
+unsafe fn recover(record: &EXCEPTION_RECORD, context: &mut CONTEXT) -> bool {
     let fault = matches!(
         record.ExceptionCode,
         EXCEPTION_ACCESS_VIOLATION | EXCEPTION_IN_PAGE_ERROR | EXCEPTION_GUARD_PAGE

@@ -13,8 +13,15 @@ pub struct TopBar {
     tabs: Option<Tabs>,
     groups: [Option<(Element, u64)>; 8],
     since: u32,
-    corner: [Option<(Element, u64)>; 8],
+    corner: [Option<Corner>; 8],
     waiting: [Option<Waiting>; 8],
+}
+
+#[derive(Clone, Copy)]
+struct Corner {
+    component: u64,
+    element: Element,
+    class: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -88,7 +95,17 @@ impl TopBar {
         }
     }
 
-    pub fn labels_frame(&mut self) {
+    pub fn frame(&mut self, component: u64, state: u32) {
+        if component == self.component {
+            if state == pages().built + 1 {
+                self.tabs_frame();
+            }
+            self.labels_frame();
+        }
+        self.corner_frame(component);
+    }
+
+    fn labels_frame(&mut self) {
         if self.groups.iter().all(Option::is_none) {
             return;
         }
@@ -154,7 +171,7 @@ impl TopBar {
         });
     }
 
-    pub fn tabs_frame(&self) -> Option<()> {
+    fn tabs_frame(&self) -> Option<()> {
         let tabs = self.tabs.as_ref()?;
         let pages = pages();
         if !tabs.bar.is(pages.container) {
@@ -186,12 +203,16 @@ impl TopBar {
         self.component == 0 || shown(self.component, self.class)
     }
 
-    fn track(&mut self, element: Element) {
+    fn track(&mut self, component: u64, element: Element) {
         let free = self.corner.iter_mut().find(|slot| {
-            slot.is_none_or(|(known, class)| known == element || known.class() != Some(class))
+            slot.is_none_or(|old| old.element == element || old.element.class() != Some(old.class))
         });
         if let (Some(slot), Some(class)) = (free, element.class()) {
-            *slot = Some((element, class));
+            *slot = Some(Corner {
+                component,
+                element,
+                class,
+            });
         }
     }
 
@@ -201,7 +222,7 @@ impl TopBar {
             return Some(());
         }
         if self.menu_on() || layout(component).is_some_and(|id| CORNER_LAYOUTS.contains(&id)) {
-            return self.hide_corner(root, &kids);
+            return self.hide_corner(component, root, &kids);
         }
         if kids.iter().any(|&kid| at_top(kid, 900.0) == Some(true)) {
             let wait = Waiting {
@@ -222,7 +243,7 @@ impl TopBar {
         Some(())
     }
 
-    fn hide_corner(&mut self, root: Element, kids: &[Element]) -> Option<()> {
+    fn hide_corner(&mut self, component: u64, root: Element, kids: &[Element]) -> Option<()> {
         let tab_bar = || root.named(6, &["OPERATORS"]).is_some();
         let mut beside_tabs = false;
         for &kid in kids {
@@ -236,7 +257,7 @@ impl TopBar {
         for &kid in kids {
             if at_top(kid, left)? {
                 kid.set_visible(false)?;
-                self.track(kid);
+                self.track(component, kid);
                 hidden += 1;
             }
         }
@@ -248,30 +269,35 @@ impl TopBar {
                 let count = kid.kids()?.len();
                 if in_corner && count >= 4 || band && count == 0 {
                     kid.set_visible(false)?;
-                    self.track(kid);
+                    self.track(component, kid);
                 }
             }
         }
         Some(())
     }
 
-    pub fn corner_frame(&mut self) {
-        if !self.menu_on() {
+    fn corner_frame(&mut self, component: u64) {
+        let waits = |wait: &Option<Waiting>| wait.is_some_and(|wait| wait.component == component);
+        let holds = |held: &Option<Corner>| held.is_some_and(|held| held.component == component);
+        if !(self.waiting.iter().any(waits) || self.corner.iter().any(holds)) || !self.menu_on() {
             return;
         }
-        for wait in std::mem::take(&mut self.waiting).into_iter().flatten() {
+        for index in 0..self.waiting.len() {
+            let Some(wait) = self.waiting[index].take_if(|wait| wait.component == component) else {
+                continue;
+            };
             let fresh = ticks().wrapping_sub(wait.since) < WAIT_MS;
             if fresh
                 && shown(wait.component, wait.class)
                 && wait.root.class() == Some(wait.root_class)
             {
                 if let Some(kids) = wait.root.kids() {
-                    self.hide_corner(wait.root, &kids);
+                    self.hide_corner(component, wait.root, &kids);
                 }
             }
         }
-        for slot in &mut self.corner {
-            let Some((element, class)) = *slot else {
+        for slot in self.corner.iter_mut().filter(|slot| holds(slot)) {
+            let Some(Corner { element, class, .. }) = *slot else {
                 continue;
             };
             if element.class() != Some(class) {

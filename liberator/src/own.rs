@@ -211,6 +211,10 @@ pub fn region(address: u64) -> Option<MEMORY_BASIC_INFORMATION> {
     (queried != 0).then_some(found)
 }
 
+pub fn is_heap(found: &MEMORY_BASIC_INFORMATION) -> bool {
+    found.State == MEM_COMMIT && found.Type == MEM_PRIVATE && found.Protect == PAGE_READWRITE
+}
+
 pub fn thread() {
     let marker = 0u8;
     let block: u64;
@@ -229,10 +233,7 @@ pub fn thread() {
     while let Some(found) = region(address).filter(|_| address < HEAPS.end) {
         let base = found.BaseAddress as u64;
         address = base + found.RegionSize as u64;
-        let heap = found.State == MEM_COMMIT
-            && found.Type == MEM_PRIVATE
-            && found.Protect == PAGE_READWRITE;
-        if !heap || holds(base) {
+        if !is_heap(&found) || holds(base) {
             continue;
         }
         let len = found.RegionSize.min(TOP);

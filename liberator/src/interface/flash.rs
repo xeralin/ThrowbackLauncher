@@ -1,9 +1,7 @@
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use windows_sys::Win32::System::Threading::Sleep;
-
-use super::builds::{Flash, Start};
-use super::{at, context, events, mem, ticks};
+use super::builds::Flash;
+use super::{at, context, events, hunt, mem, menu_up, quiet, watermark};
 
 const AWAY: f32 = 400_000.0;
 const PANEL_BASE: f32 = 80.0;
@@ -15,12 +13,12 @@ const Y: u64 = 0xD8;
 const SCALE_Y: u64 = 0xD0;
 const TRANSFORM: u64 = 0xB8;
 const TINT: u64 = 0x104;
-const SCRIPT: u64 = 0x38;
-const DISPLAY: u64 = 0x80;
 const FLAGS: u64 = 0x1B4;
 const SHOWN: u32 = 0x10;
 const DIRTY: u32 = 9;
 const RECOLOR: u32 = 2;
+const CHANGED: u32 = 1;
+const DRAW: u64 = 0x18;
 const CYAN: [u32; 3] = [0, 0x100, 0xE6];
 const BLUES: [[u32; 3]; 2] = [[0x36, 0xA9, 0xE1], [0x36, 0xA8, 0xE0]];
 const GEAR: [u32; 3] = [0x33, 0xA9, 0xE1];
@@ -45,9 +43,12 @@ const MENUS: [&str; 18] = [
     "voteList",
     "loadoutCtner",
 ];
-const FAST_MS: u32 = 300;
-const DEPTH: u32 = 16;
-const NODES: u32 = 20_000;
+const DEPTH: usize = 16;
+const FIRST_PASS: u32 = 4096;
+const HOME: usize = 0;
+const SEASON: usize = 1;
+const GEAR_MENU: usize = 2;
+const PAGE_LIST: usize = 3;
 
 pub const TILES: [&str; 8] = [
     "NewsTile",
@@ -78,7 +79,10 @@ const OFF: [(&str, &str); 16] = [
     ("dataCenterContainer", "optionsOverlay"),
 ];
 
-static TILES_UP: AtomicU32 = AtomicU32::new(0);
+static WATCHED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static CHECKED: AtomicU32 = AtomicU32::new(0);
+
+type Draw = unsafe extern "system" fn(u64, u64, u64, u64) -> u64;
 
 fn flash() -> &'static Flash {
     context().build.flash.as_ref().unwrap()
@@ -157,11 +161,13 @@ impl Node {
         mem::set(self.0 + FLAGS, DIRTY);
     }
 
-    fn tint(self, from: [u32; 3], to: [u32; 3]) {
-        if mem::read::<[u32; 3]>(self.0 + TINT) == Some(from) {
-            mem::write(self.0 + TINT, to);
-            mem::set(self.0 + TRANSFORM, RECOLOR);
-        }
+    fn lineage(self, most: usize) -> impl Iterator<Item = Name> {
+        core::iter::successors(Some(self), |node| {
+            let parent = node.link(PARENT);
+            parent.live().then_some(parent)
+        })
+        .take(most)
+        .filter_map(Node::name)
     }
 
     fn fit(self) -> Option<()> {
@@ -200,12 +206,12 @@ fn solid(rgb: u32) -> [u32; 3] {
 
 fn type_switch(list: Node) -> Option<()> {
     let page = list.link(PARENT).link(PARENT);
-    let widgets = page
-        .live()
+    let widgets = (list.link(CHILD).live() && page.live())
         .then(|| page.child("widgetContainer"))
         .flatten()?;
     let inner = widgets.link(CHILD);
-    let sort = (inner.0 != 0 && inner.live())
+    let sort = inner
+        .live()
         .then(|| inner.child("sortContainer"))
         .flatten()?;
     if sort.children(8).count() == 2 && widgets.y()? != AWAY {
@@ -215,129 +221,119 @@ fn type_switch(list: Node) -> Option<()> {
 }
 
 fn type_switched() -> bool {
-    context().build.hunt.as_ref().is_some_and(|hunt| {
-        hunt.unlock.is_some()
-            && (hunt.lone_wolf.is_some() || matches!(hunt.start, Some(Start::Request { .. })))
+    context().build.tree.is_some()
+}
+
+fn recolor(parent: Node, node: Node) -> Option<()> {
+    let accent = context().accent?;
+    let tint = mem::read::<[u32; 3]>(node.0 + TINT)?;
+    let menu = || {
+        let mut names = parent.lineage(DEPTH);
+        names.any(|name| MENUS.iter().any(|menu| name.is(menu)))
+    };
+    let color = match tint {
+        CYAN if parent.lineage(2).any(|name| name.tab().is_some()) => fixed(accent.secondary),
+        GEAR => fixed(accent.primary),
+        SOLID if menu() => solid(accent.primary),
+        _ if BLUES.contains(&tint) && menu() => fixed(accent.primary),
+        _ => return None,
+    };
+    mem::write(node.0 + TINT, color);
+    mem::set(node.0 + TRANSFORM, RECOLOR);
+    Some(())
+}
+
+fn watch(kind: usize, parent: Node) {
+    WATCHED[kind].store(parent.0, Ordering::Relaxed);
+}
+
+fn keep(parent: Node, above: &Name, node: Node) {
+    recolor(parent, node);
+    let name = node.name().unwrap_or_default();
+    if name.is("listBg") && above.is("optionsOverlay") {
+        watch(GEAR_MENU, parent);
+        node.fit();
+        return;
+    }
+    if name.is("ui_container") && above.is("pageList") {
+        if type_switched() {
+            watch(PAGE_LIST, parent);
+            type_switch(node);
+        }
+        return;
+    }
+    let tile = TILES.iter().any(|tile| name.is(tile));
+    if tile {
+        watch(HOME, parent);
+        menu_up();
+    }
+    let season = name.is("seasonLabelMc");
+    if season {
+        watch(SEASON, parent);
+    }
+    let tab = above.is("tabContainer")
+        && name
+            .tab()
+            .is_some_and(|index| flash().tabs_off >> index & 1 == 1);
+    let off = OFF
+        .iter()
+        .any(|(wanted, parent)| name.is(wanted) && above.is(parent))
+        || season && events::art();
+    let away = (tab || off) && node.y() != Some(AWAY);
+    if away {
+        mem::write(node.0 + Y, AWAY);
+    }
+    if off || tile {
+        mem::clear(node.0 + FLAGS, SHOWN);
+    }
+    if away || off || tile {
+        mem::set(node.0 + FLAGS, DIRTY);
+    }
+}
+
+fn first_pass() -> bool {
+    let checked = CHECKED.load(Ordering::Relaxed);
+    if checked < FIRST_PASS {
+        CHECKED.store(checked + 1, Ordering::Relaxed);
+    }
+    checked < FIRST_PASS
+}
+
+fn check(parent: Node) {
+    let watched = WATCHED
+        .iter()
+        .position(|watched| watched.load(Ordering::Relaxed) == parent.0);
+    hunt::drawn(watched == Some(HOME));
+    let every = watched.is_some() || first_pass();
+    let mut above = None;
+    for child in parent.children(256) {
+        let flags = mem::read::<u32>(child.0 + FLAGS).unwrap_or(0);
+        let changed = || {
+            flags & CHANGED != 0
+                || mem::read::<u32>(child.0 + TRANSFORM).is_some_and(|held| held != 0)
+        };
+        if flags & SHOWN != 0 && (every || changed()) {
+            let above = above.get_or_insert_with(|| parent.name().unwrap_or_default());
+            keep(parent, above, child);
+        }
+    }
+}
+
+unsafe extern "system" fn draw(node: u64, a: u64, b: u64, c: u64) -> u64 {
+    quiet(|| {
+        check(Node(node));
+        watermark::drawn();
+    });
+    let original: Draw = core::mem::transmute(at(flash().draw) as usize);
+    original(node, a, b, c)
+}
+
+pub fn hook() -> bool {
+    context().build.flash.as_ref().is_none_or(|flash| {
+        mem::replace(
+            at(flash.node) + DRAW,
+            at(flash.draw),
+            draw as *const () as u64,
+        )
     })
-}
-
-#[derive(Default)]
-struct Walk {
-    tiles: u32,
-    nodes: u32,
-    menu: bool,
-}
-
-impl Walk {
-    fn below(&mut self, node: Node, name: &Name, depth: u32) {
-        for child in node.children(256) {
-            self.nodes += 1;
-            if self.nodes > NODES {
-                return;
-            }
-            let own = child.name().unwrap_or_default();
-            self.keep(child, &own, name);
-            if depth < DEPTH {
-                let menu = self.menu;
-                self.menu |= MENUS.iter().any(|wanted| own.is(wanted));
-                self.below(child, &own, depth + 1);
-                self.menu = menu;
-            }
-        }
-    }
-
-    fn keep(&mut self, node: Node, name: &Name, above: &Name) {
-        if let (Some(_), Some(accent)) = (above.tab(), context().accent) {
-            let rgb = fixed(accent.secondary);
-            node.tint(CYAN, rgb);
-            for child in node.children(8) {
-                child.tint(CYAN, rgb);
-            }
-        }
-        if let Some(accent) = context().accent {
-            node.tint(GEAR, fixed(accent.primary));
-            if self.menu {
-                for blue in BLUES {
-                    node.tint(blue, fixed(accent.primary));
-                }
-                node.tint(SOLID, solid(accent.primary));
-            }
-        }
-        if name.is("listBg") && above.is("optionsOverlay") {
-            node.fit();
-            return;
-        }
-        let tile = TILES.iter().position(|tile| name.is(tile));
-        let tab = above.is("tabContainer")
-            && name
-                .tab()
-                .is_some_and(|index| flash().tabs_off >> index & 1 == 1);
-        let off = OFF
-            .iter()
-            .any(|(wanted, parent)| name.is(wanted) && above.is(parent))
-            || name.is("seasonLabelMc") && events::art();
-        let list = name.is("ui_container") && above.is("pageList") && node.link(CHILD).live();
-        if tile.is_none() && !tab && !off && !list {
-            return;
-        }
-        if list {
-            if type_switched() {
-                type_switch(node);
-            }
-            return;
-        }
-        if let Some(index) = tile {
-            self.tiles |= 1 << index;
-        }
-        let away = tile.is_none() && node.y() != Some(AWAY);
-        let hide = (off || tile.is_some())
-            && mem::read::<u32>(node.0 + FLAGS).is_some_and(|flags| flags & SHOWN != 0);
-        if away || hide {
-            if away {
-                mem::write(node.0 + Y, AWAY);
-            }
-            if hide {
-                mem::clear(node.0 + FLAGS, SHOWN);
-            }
-            mem::set(node.0 + FLAGS, DIRTY);
-        }
-    }
-}
-
-fn roots() -> impl Iterator<Item = Node> {
-    let objects = at(flash().objects);
-    let capacity = mem::read::<u32>(objects + 4).unwrap_or(0).min(1024);
-    let slots = mem::read::<u64>(objects + 8).unwrap_or(0);
-    (0..u64::from(capacity)).filter_map(move |index| {
-        let movie = mem::pointer(slots + 8 * index)?;
-        if mem::read::<u64>(movie)? != at(flash().movie) {
-            return None;
-        }
-        let script = mem::pointer(movie + SCRIPT)?;
-        mem::pointer(script + DISPLAY).map(Node)
-    })
-}
-
-pub fn walk() {
-    let (mut nodes, mut changed) = (0, 0u32);
-    loop {
-        let mut walk = Walk::default();
-        for root in roots() {
-            if let Some(name) = root.name().filter(|name| root.live() && name.is("root1")) {
-                walk.below(root, &name, 0);
-            }
-        }
-        TILES_UP.store(walk.tiles, Ordering::Relaxed);
-        let now = ticks();
-        if walk.nodes != nodes {
-            nodes = walk.nodes;
-            changed = now;
-        }
-        let fast = now.wrapping_sub(changed) < FAST_MS;
-        unsafe { Sleep(if fast { 1 } else { 8 }) };
-    }
-}
-
-pub fn tiles() -> usize {
-    TILES_UP.load(Ordering::Relaxed).count_ones() as usize
 }

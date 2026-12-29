@@ -1,44 +1,38 @@
 use std::collections::VecDeque;
-use std::sync::{Mutex, TryLockError};
+use std::sync::{Mutex, PoisonError};
 
+use super::builds::Pages;
 use super::cards::{self, List};
-use super::color::{self, Pass};
 use super::element::Element;
 use super::gear::Gear;
 use super::home;
 use super::topbar::TopBar;
-use super::{context, in_image, mem, menu_up, pages, ticks};
-
-const LATE_MS: u32 = 100;
-const GONE_MS: u32 = 3000;
+use super::{context, in_image, mem, menu_up, pages, quiet};
 
 #[derive(Default)]
 struct State {
     running: bool,
-    colors: Pass,
     last: (u64, u64),
     top_bar: TopBar,
     gear: Gear,
-    list: Option<List>,
-    late: Vec<Late>,
+    list: Option<(u64, List)>,
 }
 
-struct Late {
-    component: u64,
-    root: Element,
-    seen: u32,
-    walked: u32,
-}
+type Show = unsafe extern "system" fn(u64);
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
-pub fn after(component: u64) {
-    let mut state = match STATE.try_lock() {
-        Ok(state) => state,
-        Err(TryLockError::Poisoned(state)) => state.into_inner(),
-        Err(TryLockError::WouldBlock) => return,
-    };
-    state.get_or_insert_default().step(component);
+pub fn hook(pages: &Pages) -> bool {
+    pages.show.hook(show as Show as usize)
+}
+
+unsafe extern "system" fn show(component: u64) {
+    quiet(|| {
+        let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+        state.get_or_insert_default().step(component);
+    });
+    let original: Show = core::mem::transmute(pages().show.original());
+    original(component);
 }
 
 impl State {
@@ -51,46 +45,16 @@ impl State {
         let Some(state) = mem::read::<u32>(component + u64::from(pages.state)) else {
             return;
         };
-        if let Some(accent) = context().accent {
-            if self.colors.due() {
-                self.colors.run(accent);
-            }
-        }
         if component == self.last.0 && state != pages.built {
             self.last = (0, 0);
         }
         if state == pages.built {
             self.built(component);
-        } else if state == pages.built + 1 && component == self.top_bar.component {
-            self.top_bar.tabs_frame();
         }
-        self.top_bar.labels_frame();
+        self.top_bar.frame(component, state);
         self.gear.frame(component);
-        self.late_colors(component);
-        if let Some(list) = &self.list {
+        if let Some((_, list)) = self.list.as_ref().filter(|list| list.0 == component) {
             list.frame();
-        }
-        self.top_bar.corner_frame();
-    }
-
-    fn late_colors(&mut self, component: u64) {
-        let now = ticks();
-        self.late
-            .retain(|late| now.wrapping_sub(late.seen) < GONE_MS);
-        let Some(late) = self
-            .late
-            .iter_mut()
-            .find(|late| late.component == component)
-        else {
-            return;
-        };
-        late.seen = now;
-        if now.wrapping_sub(late.walked) < LATE_MS || root(component) != Some(late.root) {
-            return;
-        }
-        late.walked = now;
-        if let Some(accent) = context().accent {
-            color::recolor_late(late.root, accent);
         }
     }
 
@@ -103,18 +67,6 @@ impl State {
         self.last = (component, root.0);
         if TopBar::is_bar(component) {
             self.top_bar.bar(component);
-        }
-        if let Some(accent) = context().accent {
-            self.colors.run(accent);
-            color::recolor_tree(root, accent, self.colors.done());
-            let now = ticks();
-            self.late.retain(|late| late.component != component);
-            self.late.push(Late {
-                component,
-                root,
-                seen: now,
-                walked: now,
-            });
         }
         self.gear.wait(component, root);
         cards::training(root);
@@ -153,8 +105,8 @@ impl State {
                 && (element.is(pages.container) || element.is(pages.element))
             {
                 if let Some(page) = cards::cards(element, &kids) {
-                    if page.is_some() {
-                        self.list = page;
+                    if let Some(list) = page {
+                        self.list = Some((component, list));
                     }
                     break;
                 }

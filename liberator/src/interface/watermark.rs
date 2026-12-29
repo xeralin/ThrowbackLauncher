@@ -1,23 +1,52 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows_sys::Win32::System::Diagnostics::Debug::CONTEXT;
+use super::builds::{Frame, Object, Watermark};
+use super::{at, context, mem, quiet};
 
-use super::builds::{Object, Watermark};
-use super::{at, mem};
-
+type Draw = unsafe extern "system" fn(u64, u64, u64, u64) -> u64;
 type Update = unsafe extern "win64" fn(u64);
 
 static PENDING: AtomicBool = AtomicBool::new(false);
+
+fn watermark() -> Option<&'static Watermark> {
+    context().build.watermark.as_ref()
+}
+
+pub fn hook() -> bool {
+    match watermark().map(|watermark| &watermark.frame) {
+        Some(Frame::Method(method)) => method.hook(frame as Draw as usize),
+        _ => true,
+    }
+}
 
 pub fn request() {
     PENDING.store(true, Ordering::Release);
 }
 
-pub fn frame(watermark: &Watermark, context: &CONTEXT) {
+pub fn drawn() {
     if !PENDING.load(Ordering::Acquire) {
         return;
     }
-    let this = context.Rcx;
+    if let Some(Frame::Global(global)) = watermark().map(|watermark| &watermark.frame) {
+        if let Some(this) = mem::pointer(at(*global)) {
+            refresh(this);
+        }
+    }
+}
+
+unsafe extern "system" fn frame(this: u64, a: u64, b: u64, c: u64) -> u64 {
+    if PENDING.load(Ordering::Acquire) {
+        quiet(|| refresh(this));
+    }
+    let Some(Frame::Method(method)) = watermark().map(|watermark| &watermark.frame) else {
+        return 0;
+    };
+    let original: Draw = core::mem::transmute(method.original());
+    original(this, a, b, c)
+}
+
+fn refresh(this: u64) {
+    let watermark = watermark().unwrap();
     let object = match watermark.object {
         Object::Pointer(field) => mem::pointer(this + u64::from(field)),
         Object::Inline { ready, offset } => mem::read::<u8>(this + u64::from(ready))

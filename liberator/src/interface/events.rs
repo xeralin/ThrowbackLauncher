@@ -14,7 +14,6 @@ const EPOCH: &str = "1970-01-01T00:00:01.000Z";
 const START: &str = "2000-01-01T00:00:00.000Z";
 const FOREVER: u64 = 0x7FFF_FFFF_FFFF_FFFF;
 const WAIT_MS: u32 = 50;
-const KEEP_MS: u32 = 2000;
 const EXECUTABLE: u32 = 0x2000_0000;
 const JUMP_RBX: [u8; 2] = [0xFF, 0xE3];
 const STRING: u64 = 0x405 << 48;
@@ -99,7 +98,7 @@ static ART: AtomicBool = AtomicBool::new(false);
 
 enum Pass {
     Wait,
-    Applied(u64),
+    Applied,
     Off,
 }
 
@@ -118,20 +117,15 @@ pub fn run() {
     if events.tree && background.is_none() {
         return;
     }
-    let mut node = 0;
     loop {
-        match pass(events, background, node) {
-            Pass::Wait => {}
-            Pass::Applied(applied) => {
-                node = applied;
+        match pass(events, background) {
+            Pass::Wait => unsafe { Sleep(WAIT_MS) },
+            Pass::Applied => {
                 ART.store(background.is_some(), Ordering::Relaxed);
-            }
-            Pass::Off => {
-                ART.store(false, Ordering::Relaxed);
                 return;
             }
+            Pass::Off => return,
         }
-        unsafe { Sleep(if node == 0 { WAIT_MS } else { KEEP_MS }) };
     }
 }
 
@@ -148,7 +142,7 @@ fn pick(backgrounds: &'static [&'static str]) -> Option<&'static str> {
         .copied()
 }
 
-fn pass(events: &Events, background: Option<&str>, node: u64) -> Pass {
+fn pass(events: &Events, background: Option<&str>) -> Pass {
     for patch in events.patches {
         if patched(patch) {
             continue;
@@ -158,10 +152,10 @@ fn pass(events: &Events, background: Option<&str>, node: u64) -> Pass {
         }
         return Pass::Off;
     }
-    apply(events, background, node).unwrap_or(Pass::Wait)
+    apply(events, background).unwrap_or(Pass::Wait)
 }
 
-fn apply(events: &Events, background: Option<&str>, node: u64) -> Option<Pass> {
+fn apply(events: &Events, background: Option<&str>) -> Option<Pass> {
     let session = events.session.as_ref();
     if let Some(session) = session {
         valid(events, session)?;
@@ -183,9 +177,6 @@ fn apply(events: &Events, background: Option<&str>, node: u64) -> Option<Pass> {
     let size = mem::read::<u64>(store + 8)?;
     let root = mem::read::<u64>(head + 8)?;
     if size != 0 {
-        if size == 1 && root == node {
-            return Some(Pass::Applied(node));
-        }
         return Some(Pass::Off);
     }
     let start = if session.is_some() { EPOCH } else { START };
@@ -194,8 +185,8 @@ fn apply(events: &Events, background: Option<&str>, node: u64) -> Option<Pass> {
     } else {
         values(events, background, start)
     };
-    let node = publish(events, store, head, root, document)?;
-    Some(Pass::Applied(node))
+    publish(events, store, head, root, document)?;
+    Some(Pass::Applied)
 }
 
 fn follow(events: &Events, offsets: &[u32]) -> Option<u64> {
@@ -455,7 +446,7 @@ fn tree(background: Option<&str>, start: &str) -> u64 {
     node(OBJECT_NODE, None, None, &kids)
 }
 
-fn publish(events: &Events, store: u64, head: u64, root: u64, document: u64) -> Option<u64> {
+fn publish(events: &Events, store: u64, head: u64, root: u64, document: u64) -> Option<()> {
     let node = take(0x80);
     let name = text(GROUP);
     if events.session.is_some() {
@@ -491,5 +482,5 @@ fn publish(events: &Events, store: u64, head: u64, root: u64, document: u64) -> 
     mem::write(head, node);
     mem::write(head + 0x10, node);
     mem::write(store + 8, 1u64);
-    Some(node)
+    Some(())
 }
