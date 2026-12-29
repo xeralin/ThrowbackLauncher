@@ -1,3 +1,4 @@
+use std::sync::LazyLock;
 use std::{io, mem, ptr};
 
 use async_channel::Sender;
@@ -11,15 +12,18 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     GWLP_USERDATA, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW, IMAGE_ICON, LR_SHARED,
-    LoadImageW, MF_STRING, RegisterClassW, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
-    SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_LBUTTONUP,
-    WM_MBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    LoadImageW, MF_STRING, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
+    SetForegroundWindow, SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
 };
 
 use super::{ENTRIES, Event};
 
 const NOTICE: u32 = WM_APP;
 const ICON_RESOURCE: usize = 1;
+
+static TASKBAR_CREATED: LazyLock<u32> =
+    LazyLock::new(|| unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) });
 
 pub async fn available() -> bool {
     true
@@ -111,6 +115,10 @@ unsafe extern "system" fn handle(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if message == *TASKBAR_CREATED {
+        unsafe { Shell_NotifyIconW(NIM_ADD, &notice(window)) };
+        return 0;
+    }
     if message != NOTICE {
         return unsafe { DefWindowProcW(window, message, wparam, lparam) };
     }
