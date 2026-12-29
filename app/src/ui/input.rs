@@ -482,7 +482,8 @@ impl TextInput {
 
     fn insert_clipboard(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace(self.selection.clone(), &text, cx);
+            let text = text.trim_end_matches(['\r', '\n']);
+            self.replace(self.selection.clone(), text, cx);
         }
     }
 
