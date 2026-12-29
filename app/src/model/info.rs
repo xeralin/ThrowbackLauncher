@@ -202,13 +202,12 @@ mod tests {
         launcher.update(cx, |launcher, cx| launcher.refresh_disk_usage(cx));
         cx.run_until_parked();
         assert_eq!(usage(cx), Some(0.));
-        let file = fs::File::create(season.join("data.forge")).unwrap();
-        file.set_len(GIB * 3 / 2).unwrap();
+        fs::write(season.join("data.forge"), vec![0; 64 << 20]).unwrap();
         launcher.update(cx, |launcher, cx| {
             launcher.refresh_disk_usage(cx);
             launcher.refresh_disk_usage(cx);
         });
         cx.run_until_parked();
-        assert_eq!(usage(cx), Some(1.5));
+        assert_eq!(usage(cx), Some(0.1));
     }
 }

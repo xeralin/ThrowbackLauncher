@@ -83,7 +83,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
 
-    use backend::env::{GIB, NOT_INSTALLED, Paths, TL_LAUNCHER};
+    use backend::env::{NOT_INSTALLED, Paths, TL_LAUNCHER};
     use backend::manifest;
     use backend::settings::Settings as Store;
     use gpui::{Entity, TestAppContext};
@@ -106,8 +106,7 @@ mod tests {
     fn install(folder: &Path) {
         fs::create_dir_all(folder).unwrap();
         fs::write(folder.join(TL_LAUNCHER), "").unwrap();
-        let data = fs::File::create(folder.join("data.forge")).unwrap();
-        data.set_len(GIB / 5).unwrap();
+        fs::write(folder.join("data.forge"), vec![0; 64 << 20]).unwrap();
     }
 
     fn rig(cx: &mut TestAppContext, dir: &Path) -> Rig {
@@ -151,7 +150,7 @@ mod tests {
                 (editions, launcher.info.disk_usage())
             })
         };
-        assert_eq!(shown(cx), (1, Some(0.2)));
+        assert_eq!(shown(cx), (1, Some(0.1)));
 
         rig.launcher.update(cx, |launcher, cx| {
             launcher.uninstall_season(KEY, false, cx);
@@ -198,7 +197,7 @@ mod tests {
         let usage = rig
             .launcher
             .read_with(cx, |launcher, _| launcher.info.disk_usage());
-        assert_eq!(usage, Some(0.2), "a rejected uninstall recounts as well");
+        assert_eq!(usage, Some(0.1), "a rejected uninstall recounts as well");
     }
 
     #[gpui::test]

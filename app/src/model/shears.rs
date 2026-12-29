@@ -154,7 +154,7 @@ mod tests {
     use std::path::Path;
     use std::rc::Rc;
 
-    use backend::env::{GIB, Paths, TL_LAUNCHER};
+    use backend::env::{Paths, TL_LAUNCHER};
     use backend::settings::Settings as Store;
     use backend::shears::Tier;
     use gpui::{Entity, TestAppContext};
@@ -167,9 +167,9 @@ mod tests {
 
     type Events = Rc<RefCell<Vec<(&'static str, String, Result<Scan, String>)>>>;
 
-    fn write(file: &Path, size: u64) {
+    fn write(file: &Path, size: usize) {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::File::create(file).unwrap().set_len(size).unwrap();
+        fs::write(file, vec![0; size]).unwrap();
     }
 
     fn rig(cx: &mut TestAppContext, dir: &Path) -> (Entity<Launcher>, Events, PathBuf) {
@@ -180,7 +180,7 @@ mod tests {
             ("datapc64_merged_bnk_textures0.forge", 100),
             ("datapc64_merged_bnk_textures3.forge", 400),
             ("datapc64_fury_bnk_mesh.forge", 30),
-            ("videos/intro.bik", GIB / 2),
+            ("videos/intro.bik", 64 << 20),
             ("videos/fury_intro.bik", 7),
             ("videos/startup/logo.bik", 20),
         ] {
@@ -230,7 +230,7 @@ mod tests {
         cx.run_until_parked();
         let full = Scan {
             tiers: tiers([100, 400]),
-            videos: GIB / 2 + 20,
+            videos: (64 << 20) + 20,
             events: 37,
         };
         let mut scanned = events.borrow().clone();
@@ -306,7 +306,7 @@ mod tests {
             assert_eq!(launcher.shears.busy_key(), None);
             assert_eq!(
                 launcher.info.disk_usage(),
-                Some(0.5),
+                Some(0.1),
                 "every cut answer recounts"
             );
         });

@@ -2690,8 +2690,7 @@ mod tests {
     fn a_download_that_does_not_fit_asks_first(cx: &mut TestAppContext) {
         let rig = rig(cx, ACCOUNT, |_, other| {
             partial(other, ICE);
-            let file = fs::File::create(other.join(ICE).join("big.forge")).unwrap();
-            file.set_len(80 * GIB).unwrap();
+            fs::write(other.join(ICE).join("big.forge"), vec![0; 2 << 20]).unwrap();
         });
         let shortfall = |cx: &mut TestAppContext| {
             rig.launcher
@@ -2717,6 +2716,8 @@ mod tests {
         assert_eq!(rig.stored(), ["Y1S0_Vanilla @lib download"]);
         rig.act(cx, |it, cx| it.cancel_download(cx));
         assert_eq!(rig.seen(), [done(VANILLA, Outcome::Cancelled)]);
+        let whole = (18.7 * GIB as f64) as u64;
+        *rig.host.free.lock().unwrap() = Some(whole - (1 << 20));
         rig.enqueue(cx, ICE, false, "");
         assert_eq!(rig.state(cx), State::Downloading);
         assert_eq!(rig.stored(), ["Y1S1_BlackIce @other download"]);

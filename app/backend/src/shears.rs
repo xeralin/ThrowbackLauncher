@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::fs::{self, DirEntry};
+use std::fs::{self, DirEntry, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -39,11 +39,26 @@ pub fn folder_size(path: &Path) -> u64 {
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 pending.push(path);
             } else if let Ok(meta) = fs::symlink_metadata(&path) {
-                total += meta.len();
+                total += stored(&meta);
             }
         }
     }
     total
+}
+
+#[cfg(unix)]
+fn stored(meta: &Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+
+    match meta.is_file() {
+        true => meta.len().min(meta.blocks() * 512),
+        false => meta.len(),
+    }
+}
+
+#[cfg(windows)]
+fn stored(meta: &Metadata) -> u64 {
+    meta.len()
 }
 
 pub fn scan_download(dir: &Path, event_pattern: Option<&str>) -> Result<Scan> {
@@ -367,6 +382,18 @@ mod tests {
         assert_eq!(folder_size(&game.join("videos/startup/empty")), 0);
         assert_eq!(folder_size(&game.join("missing")), 0);
         assert_eq!(folder_size(&game.join("RainbowSix.exe")), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_size_counts_only_the_written_part_of_a_preallocated_file() {
+        let root = tempfile::tempdir().unwrap();
+        let half = root.path().join("half.forge");
+        fs::write(&half, vec![7; 1 << 20]).unwrap();
+        let file = fs::File::options().write(true).open(&half).unwrap();
+        file.set_len(1 << 30).unwrap();
+        file.sync_all().unwrap();
+        assert_eq!(folder_size(root.path()), 1 << 20);
     }
 
     #[cfg(unix)]
