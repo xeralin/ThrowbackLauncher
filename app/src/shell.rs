@@ -114,7 +114,6 @@ const NAV: [(&str, &[Option<Page>]); 3] = [
 struct Members {
     label: Option<SharedString>,
     requested: bool,
-    shown: bool,
 }
 
 struct Detail {
@@ -421,17 +420,17 @@ impl Shell {
         cx.notify();
     }
 
-    fn show_members(&mut self, shown: bool, cx: &mut Context<Self>) {
-        self.members.shown = shown;
-        cx.notify();
-        if !shown || mem::replace(&mut self.members.requested, true) {
+    fn count_members(&mut self, cx: &mut Context<Self>) {
+        if mem::replace(&mut self.members.requested, true) {
             return;
         }
         let count = cx.background_spawn(async { backend::discord::member_count() });
         cx.spawn(async move |this, cx| {
-            let Some(count) = count.await else { return };
+            let count = count.await;
             this.update(cx, |this, cx| {
-                this.members.label = Some(format!("// {} MEMBERS", grouped(count)).into());
+                this.members.requested = count.is_some();
+                this.members.label =
+                    count.map(|count| format!("// {} MEMBERS", grouped(count)).into());
                 cx.notify();
             })
             .ok();
@@ -557,8 +556,9 @@ impl Shell {
         let action = Theme::get(cx).action.solid();
         let width = sidebar_width(units(frame::area(window).size.width));
         let title = "Throwback Launcher";
+        let hovered = window.use_keyed_state("brand-hovered", cx, |_, _| false);
         let brand = match &self.members.label {
-            Some(label) if self.members.shown => label,
+            Some(label) if *hovered.read(cx) => label,
             _ => "// R6S COMMUNITY",
         };
         let head = div()
@@ -589,10 +589,14 @@ impl Shell {
                     .child(
                         micro(brand, action)
                             .id("brand")
+                            .debug_selector(|| brand.to_string())
                             .flex()
                             .mb(px(0.3 * REM))
-                            .on_hover(cx.listener(|this, shown: &bool, _, cx| {
-                                this.show_members(*shown, cx)
+                            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                                hovered.write(cx, *over);
+                                if *over {
+                                    this.count_members(cx);
+                                }
                             }))
                             .child(cursor("blink-brand", window)),
                     )
@@ -927,6 +931,33 @@ mod tests {
         cx.simulate_click(point(px(100.), px(167.)), Modifiers::default());
         assert!(!bench.shell.read_with(cx, |shell, _| shell.drawer));
         assert!(notified.get());
+    }
+
+    #[gpui::test]
+    fn the_member_count_leaves_with_the_sidebar(cx: &mut TestAppContext) {
+        let (bench, cx) = bench(cx, "", None);
+        bench.shell.update(cx, |shell, _| {
+            shell.members.requested = true;
+            shell.members.label = Some("// 1 MEMBERS".into());
+        });
+        let counted = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.debug_bounds("// 1 MEMBERS").is_some()
+        };
+        let none = Modifiers::default();
+        assert!(!counted(cx));
+        cx.simulate_mouse_move(point(px(30.), px(30.)), None, none);
+        assert!(counted(cx));
+        cx.simulate_mouse_move(point(px(640.), px(400.)), None, none);
+        assert!(!counted(cx));
+        cx.simulate_mouse_move(point(px(30.), px(30.)), None, none);
+        assert!(counted(cx));
+
+        cx.simulate_resize(size(px(800.), px(720.)));
+        draw(cx);
+        cx.simulate_mouse_move(point(px(640.), px(400.)), None, none);
+        cx.simulate_resize(size(px(1280.), px(720.)));
+        assert!(!counted(cx));
     }
 
     #[gpui::test]
