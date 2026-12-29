@@ -339,7 +339,9 @@ impl Component {
             Self::Launcher => self_updatable(paths),
             Self::DepotDownloader => paths.dd_bin().exists(),
             Self::SevenZip => paths.sevenz_bin().exists(),
-            Self::ThrowbackLoader => tl_present(&paths.tl_dir()),
+            Self::ThrowbackLoader => {
+                tl_present(&paths.tl_dir()) || !installed_downloads(&install.libraries).is_empty()
+            }
             Self::HeatedMetal => !hm_installs(install).is_empty(),
         }
     }
@@ -353,7 +355,7 @@ impl Component {
             Self::ThrowbackLoader => {
                 let seasons = installed_downloads(&install.libraries);
                 let copies = seasons.iter().map(|folder| tl_folder_version(folder));
-                oldest(std::iter::once(tl_version(paths)).chain(copies))
+                oldest(tl_version(paths).map(Some).into_iter().chain(copies))
             }
             Self::HeatedMetal => {
                 let installs = hm_installs(install);
@@ -774,8 +776,11 @@ mod tests {
         assert_eq!(present(), ["DepotDownloader", "7z", "ThrowbackLoader"]);
 
         season(&install.libraries[1], "Y5S4_HeatedMetal", [0, 1, 8]);
-        fs::remove_file(paths.tl_dir().join(TL_LOADERS[3])).unwrap();
-        assert_eq!(present(), ["DepotDownloader", "7z", "Heated Metal"]);
+        fs::remove_dir_all(paths.tl_dir()).unwrap();
+        assert_eq!(
+            present(),
+            ["DepotDownloader", "7z", "ThrowbackLoader", "Heated Metal"]
+        );
     }
 
     #[test]
