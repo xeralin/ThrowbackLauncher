@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use backend::multiplayer::{CODE_LIMIT, Key, Link, NETWORKS, Network, Player, Request, View};
+use backend::multiplayer::{
+    Applicant, CODE_LIMIT, Key, Link, NETWORKS, Network, Player, Request, View,
+};
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Deferred, Div, Entity, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful,
@@ -24,13 +26,14 @@ use crate::ui::prose::{BODY, inline};
 use crate::ui::scroll::scroll;
 use crate::ui::switch::{SWITCH, switch};
 use crate::ui::theme::{
-    BORDER, BRAND, FONT_DISPLAY_BOLD, FONT_MONO, NOTICE_EDGE, REM, SUCCESS, SURFACE_2, Srgb, TEXT,
-    TEXT_MUTED, TEXT_UI, Typeface, WHITE,
+    BORDER, BRAND, FONT_DISPLAY_BOLD, FONT_MONO, REM, SUCCESS, SURFACE_2, Srgb, TEXT, TEXT_MUTED,
+    TEXT_UI, Typeface, WHITE,
 };
 use crate::ui::{frame, px, units};
 
 const CHIP: f32 = 28.;
 const CHIP_GAP: f32 = 6.;
+const MARK: f32 = 14.;
 
 fn clean_code(raw: &str) -> String {
     let symbols = raw.chars().filter(char::is_ascii_alphanumeric);
@@ -40,8 +43,7 @@ fn clean_code(raw: &str) -> String {
 fn color(link: Link) -> Hsla {
     match link {
         Link::Direct | Link::Relayed => SUCCESS.solid(),
-        Link::Blocked | Link::Apart => NOTICE_EDGE.solid(),
-        Link::Offline => TEXT_MUTED.solid(),
+        Link::Blocked | Link::Apart | Link::Offline => TEXT_MUTED.solid(),
     }
 }
 
@@ -58,15 +60,41 @@ fn globe(link: Link) -> Svg {
         Link::Offline => GLOBE_OFF,
         _ => GLOBE,
     };
-    icon(glyph, 14.).text_color(color(link))
+    icon(glyph, MARK).text_color(color(link))
 }
 
-fn listed(network: &Network) -> Vec<&Player> {
-    let mut players: Vec<&Player> = network.players.iter().collect();
-    if let Some((_, rest)) = players.split_first_mut() {
-        rest.sort_by_cached_key(|player| player.name.to_lowercase());
+#[derive(Clone, Copy)]
+enum Seat<'a> {
+    Player(&'a Player),
+    Coming(&'a Applicant),
+    Asking(&'a Applicant),
+}
+
+impl Seat<'_> {
+    fn name(&self) -> &str {
+        match self {
+            Self::Player(player) => &player.name,
+            Self::Coming(applicant) | Self::Asking(applicant) => &applicant.name,
+        }
     }
-    players
+
+    fn identity(&self) -> Key {
+        match self {
+            Self::Player(player) => player.identity,
+            Self::Coming(applicant) | Self::Asking(applicant) => applicant.identity,
+        }
+    }
+}
+
+fn seats(network: &Network) -> Vec<Seat<'_>> {
+    let coming = network.accepted.iter().map(Seat::Coming);
+    let players = network.players.iter().map(Seat::Player);
+    let mut seats: Vec<Seat> = players.chain(coming).collect();
+    if let Some((_, rest)) = seats.split_first_mut() {
+        rest.sort_by_cached_key(|seat| seat.name().to_lowercase());
+    }
+    seats.extend(network.applicants.iter().map(Seat::Asking));
+    seats
 }
 
 fn has_room(view: &View) -> bool {
@@ -74,13 +102,7 @@ fn has_room(view: &View) -> bool {
 }
 
 fn columns(viewport: f32) -> u16 {
-    if viewport >= 1240. {
-        3
-    } else if viewport >= 700. {
-        2
-    } else {
-        1
-    }
+    if viewport >= 700. { 2 } else { 1 }
 }
 
 fn lock_glyph(locked: bool) -> &'static [u8] {
@@ -351,8 +373,7 @@ impl MultiplayerPage {
                 .children(tools.into_iter().map(|button| tool().child(button)))
                 .child(last().child(toggle));
             let players = self.players(network, online, window, cx);
-            let requests = self.requests(network, window, cx);
-            cards.push(panel().child(head).child(players).children(requests));
+            cards.push(panel().child(head).child(players));
         }
         if let Some(code) = &view.joining {
             let code = code_text(code).opacity(0.4);
@@ -486,57 +507,39 @@ impl MultiplayerPage {
     ) -> Div {
         let (key, own, on) = (network.key, network.own, network.on);
         let mut list = chips();
-        for player in listed(network) {
-            let globe = globe(standing(player.link, online));
-            let name = tagged(&player.name, &player.identity);
+        for seat in seats(network) {
+            let identity = seat.identity();
+            let mark = match seat {
+                Seat::Player(player) => {
+                    Some(globe(standing(player.link, online)).into_any_element())
+                }
+                Seat::Coming(_) => Some(ring(MARK, window, cx).into_any_element()),
+                Seat::Asking(_) => None,
+            };
             let label = div()
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(globe)
-                .child(name);
+                .children(mark)
+                .child(tagged(seat.name(), &identity));
             let mut entry = chip(label).when(!on, |entry| entry.opacity(0.4));
-            if own && player.link.is_some() {
-                let removed = player.identity;
-                let id = format!("multiplayer-remove-{key}-{removed}");
-                let request = Request::Remove(key, removed);
-                let remove = self.chip_button(id, CROSS, BRAND, request, window, cx);
-                entry = entry.child(remove.rounded_r(px(5.)).when(!on, inert));
+            match seat {
+                Seat::Player(player) if own && player.link.is_some() => {
+                    let id = format!("multiplayer-remove-{key}-{identity}");
+                    let request = Request::Remove(key, identity);
+                    let remove = self.chip_button(id, CROSS, BRAND, request, window, cx);
+                    entry = entry.child(remove.rounded_r(px(5.)).when(!on, inert));
+                }
+                Seat::Asking(_) => {
+                    let check = self.answer(key, identity, true, window, cx);
+                    let cross = self.answer(key, identity, false, window, cx);
+                    entry = entry.child(check).child(cross.rounded_r(px(5.)));
+                }
+                _ => {}
             }
             list = list.child(entry);
         }
         list
-    }
-
-    fn requests(
-        &self,
-        network: &Network,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        if network.applicants.is_empty() && network.accepted.is_empty() {
-            return None;
-        }
-        let waiting = network
-            .applicants
-            .iter()
-            .map(|applicant| (applicant, false));
-        let coming = network.accepted.iter().map(|applicant| (applicant, true));
-        let mut list = chips();
-        for (applicant, accepted) in waiting.chain(coming) {
-            let identity = applicant.identity;
-            let entry = chip(tagged(&applicant.name, &identity));
-            let entry = match accepted {
-                true => entry.child(chip_cell(2. * CHIP).child(ring(16., window, cx))),
-                false => {
-                    let check = self.answer(network.key, identity, true, window, cx);
-                    let cross = self.answer(network.key, identity, false, window, cx);
-                    entry.child(check).child(cross.rounded_r(px(5.)))
-                }
-            };
-            list = list.child(entry);
-        }
-        Some(list)
     }
 
     fn answer(
@@ -712,8 +715,8 @@ mod tests {
     fn others_show_their_connection_by_color_and_the_player_its_own() {
         assert_eq!(color(Link::Direct), SUCCESS.solid());
         assert_eq!(color(Link::Relayed), SUCCESS.solid());
-        assert_eq!(color(Link::Blocked), NOTICE_EDGE.solid());
-        assert_eq!(color(Link::Apart), NOTICE_EDGE.solid());
+        assert_eq!(color(Link::Blocked), TEXT_MUTED.solid());
+        assert_eq!(color(Link::Apart), TEXT_MUTED.solid());
         assert_eq!(color(Link::Offline), TEXT_MUTED.solid());
         assert_eq!(standing(Some(Link::Apart), true), Link::Apart);
         assert_eq!(standing(Some(Link::Offline), true), Link::Offline);
@@ -722,7 +725,7 @@ mod tests {
     }
 
     #[test]
-    fn the_host_comes_first_and_everyone_else_follows_by_name() {
+    fn the_host_comes_first_everyone_else_follows_by_name_and_requests_last() {
         let joined = network(
             "a2",
             vec![
@@ -733,12 +736,25 @@ mod tests {
                 player("05", "Bo", Some(Link::Direct)),
             ],
         );
-        let names = listed(&joined)
-            .into_iter()
-            .map(|player| player.name.as_str());
+        let names = |network: &Network| {
+            let seats = seats(network).into_iter();
+            seats.map(|seat| seat.name().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(names(&joined), ["Owner", "Ash", "bo", "Bo", "Xera"]);
+        let applicant = |fill: &str, name: &str| Applicant {
+            identity: key(fill),
+            name: name.to_owned(),
+        };
+        let crowded = Network {
+            accepted: vec![applicant("06", "Echo"), applicant("07", "Aqui")],
+            applicants: vec![applicant("08", "Zed"), applicant("09", "Alibi")],
+            ..joined
+        };
         assert_eq!(
-            names.collect::<Vec<_>>(),
-            ["Owner", "Ash", "bo", "Bo", "Xera"]
+            names(&crowded),
+            [
+                "Owner", "Aqui", "Ash", "bo", "Bo", "Echo", "Xera", "Zed", "Alibi"
+            ]
         );
     }
 
@@ -898,10 +914,10 @@ mod tests {
         #[gpui::test]
         fn each_own_network_answers_the_requests_in_its_card(cx: &mut gpui::TestAppContext) {
             let (_, cx, _dir) = staged(cx, "own=2,applicants=1,elsewhere=1");
-            click_at(cx, at(169., 95.));
+            click_at(cx, at(291., 55.));
             let first = Request::Decide(network_key(0), staged_key(201), false);
             assert_eq!(sent(cx), [first]);
-            click_at(cx, at(157., 227.));
+            click_at(cx, at(280., 146.));
             let second = Request::Decide(network_key(1), staged_key(221), true);
             assert_eq!(sent(cx), [second]);
         }
@@ -1127,12 +1143,12 @@ mod tests {
         #[gpui::test]
         fn one_player_in_two_own_networks_answers_in_each_card(cx: &mut gpui::TestAppContext) {
             let (_, cx, _dir) = staged(cx, "own=2,players=1,applicants=1,shared=1");
-            click_at(cx, at(291., 186.));
+            click_at(cx, at(291., 146.));
             assert_eq!(sent(cx), [Request::Remove(network_key(1), staged_key(1))]);
-            click_at(cx, at(169., 227.));
+            click_at(cx, at(474., 146.));
             let declined = Request::Decide(network_key(1), staged_key(201), false);
             assert_eq!(sent(cx), [declined]);
-            click_at(cx, at(141., 95.));
+            click_at(cx, at(446., 55.));
             let accepted = Request::Decide(network_key(0), staged_key(201), true);
             assert_eq!(sent(cx), [accepted]);
         }
@@ -1147,9 +1163,7 @@ mod tests {
         }
 
         #[gpui::test]
-        fn a_wider_window_shows_the_networks_in_two_and_then_three_columns(
-            cx: &mut gpui::TestAppContext,
-        ) {
+        fn a_wider_window_shows_the_networks_in_two_columns(cx: &mut gpui::TestAppContext) {
             let (_, cx, _dir) = staged(cx, "own=1,joined=2");
             cx.simulate_resize(gpui::size(px(1000.), px(1080.)));
             cx.run_until_parked();
@@ -1159,7 +1173,7 @@ mod tests {
             assert_eq!(sent(cx), [Request::Switch(network_key(101), false)]);
             cx.simulate_resize(gpui::size(px(1920.), px(1080.)));
             cx.run_until_parked();
-            for (x, network) in [(349., 0), (741., 101), (1133., 102)] {
+            for (x, network) in [(545., 0), (1133., 101)] {
                 click_at(cx, at(x, FIRST));
                 assert_eq!(sent(cx), [Request::Switch(network_key(network), false)]);
             }
@@ -1240,8 +1254,9 @@ mod tests {
             cx: &mut gpui::TestAppContext,
         ) {
             let (_, cx, _dir) = staged(cx, "own=1,accepted=1");
-            click_at(cx, at(149., 95.));
-            click_at(cx, at(177., 95.));
+            for x in [150., 200., 250., 263., 291.] {
+                click_at(cx, at(x, 55.));
+            }
             assert!(sent(cx).is_empty());
         }
     }

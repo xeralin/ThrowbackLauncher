@@ -84,7 +84,7 @@ pub const CHECK: &[u8] = glyph!("none", "M5 13l4 4L19 7");
 pub const PLUS: &[u8] = glyph!("none", "M5 12h14M12 5v14");
 pub const JOIN: &[u8] = glyph!(
     "none",
-    "M22 7l-8.991 5.727a2 2 0 0 1-2.009 0L2 7M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-16a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2Z"
+    "M5.25 3.75h6M8.25 3.75v16.5M5.25 20.25h6M12.75 6.75h7a2 2 0 0 1 2 2v6.5a2 2 0 0 1-2 2h-7M3.75 6.75a1.5 1.5 0 0 0-1.5 1.5v7.5a1.5 1.5 0 0 0 1.5 1.5"
 );
 pub const CHECK_BOLD: &[u8] = glyph!("none", "M5 13l4 4L19 7", "2.5");
 pub const ERASER: &[u8] = glyph!(
