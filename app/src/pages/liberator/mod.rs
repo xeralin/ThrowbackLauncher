@@ -26,7 +26,7 @@ use crate::ui::modal::Modal;
 use crate::ui::motion::{self, EASE_IN_OUT, FAST, sub};
 use crate::ui::prose::{BODY, inline};
 use crate::ui::switch::switch;
-use crate::ui::tabs::{self, tabs_of};
+use crate::ui::tabs::{self, tabs};
 use crate::ui::theme::{
     BORDER, FONT_BODY_SEMIBOLD, SURFACE_2, TEXT, TEXT_MUTED, TEXT_UI, Theme, Typeface,
 };
@@ -269,7 +269,7 @@ impl Render for LiberatorPage {
             .children(sign)
             .child(toggle);
         let active = self.tab as usize;
-        let row = tabs_of(TABS, &entries, active, select, window, cx);
+        let row = tabs(TABS, &entries, active, select, window, cx);
         let body = match self.tab {
             Tab::Playlist => self.playlist(window, cx).map(IntoElement::into_any_element),
             Tab::Modifications => {

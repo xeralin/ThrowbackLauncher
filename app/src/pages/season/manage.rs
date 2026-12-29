@@ -18,6 +18,7 @@ use crate::ui::icon::{CLOCK, FOLDER, PROTON, REMOVE};
 use crate::ui::kit::{OVERLAY, box_text, busy, disable, icon_box, panel};
 use crate::ui::log_box::log_box;
 use crate::ui::motion::{self, EASE_IN_OUT, EASE_OUT, EASE_OUT_CUBIC, FAST, SLOW, sub};
+use crate::ui::tabs::{segment, segments};
 use crate::ui::theme::{
     BORDER, FONT_BODY_SEMIBOLD, FONT_DISPLAY_BOLD, REM, SURFACE, SURFACE_2, TEXT, TEXT_MUTED,
     TEXT_UI, Theme, Typeface, hex, lifted,
@@ -29,6 +30,9 @@ use crate::ui::turned::{CHEVRON_DOWN, Pose, glyph};
 const RENDERER_ARGS: [&str; 2] = ["/vulkan", "/dx11"];
 const OPTION: f32 = 25.;
 const PERCENT: f32 = 1.2 * REM;
+const TRACK: f32 = 160.;
+const CONSOLE: f32 = 200.;
+const CONSOLE_GAP: f32 = 12.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Flags {
@@ -235,13 +239,9 @@ pub(super) fn shelf(
 ) -> Shelf {
     let install = installs.edition(hm);
     let mut shelf = Shelf {
-        time: false,
+        time: minutes > 0,
         tools: Vec::new(),
     };
-    if flags.transferring() {
-        return shelf;
-    }
-    shelf.time = minutes > 0;
     if !install.installed {
         return shelf;
     }
@@ -255,8 +255,8 @@ pub(super) fn shelf(
         shelf.tools.push((Tool::Proton, count > 0));
     }
     shelf.tools.push((Tool::Folder, true));
-    let free = !flags.downloading_season && !flags.playing_season;
-    shelf.tools.push((Tool::Uninstall, free));
+    let held = flags.transferring() || flags.downloading_season || flags.playing_season;
+    shelf.tools.push((Tool::Uninstall, !held));
     shelf
 }
 
@@ -305,6 +305,30 @@ fn with_renderer(args: &str, renderer: &str) -> String {
         .filter(|token| !RENDERER_ARGS.contains(token));
     let chosen = (!renderer.is_empty()).then_some(renderer);
     rest.chain(chosen).collect::<Vec<_>>().join(" ")
+}
+
+fn caret(
+    id: ElementId,
+    accent: bool,
+    open: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let turn = motion::transition(sub(&id, "turn"), open, SLOW, EASE_IN_OUT, window, cx);
+    let pose = Pose {
+        turn: PI * turn,
+        ..Pose::default()
+    };
+    let control = if accent {
+        primary(id, "", window, cx)
+    } else {
+        secondary(id, "", window, cx)
+    };
+    control
+        .w(px(24.))
+        .px(px(0.))
+        .rounded_l(px(0.))
+        .child(glyph(&CHEVRON_DOWN, 14., pose))
 }
 
 impl SeasonPage {
@@ -368,6 +392,22 @@ impl SeasonPage {
             .when(button.disabled, disable)
     }
 
+    fn paired(
+        &self,
+        button: Button,
+        caret: Stateful<Div>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .child(self.control(button, window, cx).rounded_r(px(0.)))
+            .child(caret)
+    }
+
     fn split(
         &self,
         play: Button,
@@ -377,37 +417,23 @@ impl SeasonPage {
     ) -> AnyElement {
         let id = ElementId::from("season-renderer");
         let open = if self.renderers { 1. } else { 0. };
-        let turn = motion::transition(sub(&id, "turn"), open, SLOW, EASE_IN_OUT, window, cx);
         let unfold = motion::transition(sub(&id, "unfold"), open, SLOW, EASE_OUT_CUBIC, window, cx);
         let over = motion::hover(&id, SLOW, window, cx).over;
-        let pose = Pose {
-            turn: PI * turn,
-            ..Pose::default()
-        };
-        let chevron =
-            glyph(&CHEVRON_DOWN, 14., pose).text_color(Theme::get(cx).action_text.solid());
-        let caret = primary(id.clone(), "", window, cx)
-            .w(px(24.))
-            .px(px(0.))
-            .justify_center()
-            .rounded_l(px(0.))
-            .child(chevron)
+        let caret = caret(id.clone(), play.primary, open, window, cx)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.renderers = !this.renderers;
                 cx.notify();
             }))
             .when(play.disabled, disable);
-        let options = renderers(renderer);
-        let active = active_renderer(&self.game_args.args);
-        let theme = Theme::get(cx);
-        let dim = theme.action_dim;
-        let mut list = div().flex().flex_col().p(px(7.));
-        for (arg, label) in options {
-            let option = sub(&id, label);
-            let hover = motion::hover(&option, FAST, window, cx);
-            let chosen = arg == active;
-            let lit = if chosen { 1. } else { hover.amount };
-            list = list.child(
+        let height = 2. * OPTION + 16.;
+        let menu = (unfold > 0.).then(|| {
+            let active = active_renderer(&self.game_args.args);
+            let dim = Theme::get(cx).action_dim;
+            let options = renderers(renderer).map(|(arg, label)| {
+                let option = sub(&id, label);
+                let hover = motion::hover(&option, FAST, window, cx);
+                let chosen = arg == active;
+                let lit = if chosen { 1. } else { hover.amount };
                 div()
                     .id(option)
                     .flex()
@@ -436,11 +462,8 @@ impl SeasonPage {
                         }
                         cx.notify();
                     }))
-                    .child(div().top(px(-1.)).child(label)),
-            );
-        }
-        let height = 2. * OPTION + 16.;
-        let menu = (unfold > 0.).then(|| {
+                    .child(div().top(px(-1.)).child(label))
+            });
             deferred(
                 div()
                     .id(sub(&id, "menu"))
@@ -462,18 +485,12 @@ impl SeasonPage {
                             cx.notify();
                         }
                     }))
-                    .child(list),
+                    .child(div().flex().flex_col().p(px(7.)).children(options)),
             )
             .with_priority(OVERLAY)
         });
-        div()
+        self.paired(play, caret, window, cx)
             .track_focus(&self.split)
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(4.))
-            .child(self.control(play, window, cx).rounded_r(px(0.)))
-            .child(caret)
             .children(menu)
             .into_any_element()
     }
@@ -523,109 +540,162 @@ impl SeasonPage {
             .when(!enabled, disable)
     }
 
-    pub(super) fn manage(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub fn tools(
+        &self,
+        tight: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (key, hm) = (self.season.key.as_str(), self.hm);
-        let (flags, minutes, any_playtime, protons, bar, tones) = {
+        let launcher = self.launcher.read(cx);
+        let played = launcher.playtime();
+        let mine = played.iter().find(|entry| entry.edition.is(key, hm));
+        let minutes = mine
+            .filter(|_| !tight || !self.installs.edition(hm).installed)
+            .map_or(0, |entry| entry.minutes);
+        let offered = launcher.settings.protons.as_ref().map_or(1, Vec::len);
+        let shelf = shelf(
+            &self.flags(launcher),
+            &self.installs,
+            hm,
+            minutes,
+            !played.is_empty(),
+            (!IS_WINDOWS).then_some(offered),
+        );
+        let time = shelf.time.then(|| {
+            panel()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .h(px(32.))
+                .pl(px(0.35 * REM))
+                .pr(px(0.6 * REM))
+                .bg(SURFACE_2.solid())
+                .child(self.tool(Tool::Clock, true, window, cx))
+                .child(box_text(format_playtime(minutes)).top(px(1.)))
+        });
+        let tools = (!shelf.tools.is_empty()).then(|| {
+            let tools = shelf.tools.iter();
+            let tools = tools.map(|(tool, enabled)| self.tool(*tool, *enabled, window, cx));
+            icon_box()
+                .bg(SURFACE_2.solid())
+                .children(tools.collect::<Vec<_>>())
+        });
+        let shown = time.is_some() || tools.is_some();
+        shown.then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(8.))
+                .children(time)
+                .children(tools)
+                .into_any_element()
+        })
+    }
+
+    pub(super) fn manage(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let hm = self.hm;
+        let (flags, bar, tones) = {
             let launcher = self.launcher.read(cx);
             let flags = self.flags(launcher);
-            let played = launcher.playtime();
-            let mine = played.iter().find(|entry| entry.edition.is(key, hm));
-            let download = &launcher.download;
             let settings = &launcher.settings;
-            let offered = settings.protons.as_ref().map_or(1, Vec::len);
             (
                 flags,
-                mine.map_or(0, |entry| entry.minutes),
-                !played.is_empty(),
-                (!IS_WINDOWS).then_some(offered),
-                bar(flags.state, download.percent()),
+                bar(flags.state, launcher.download.percent()),
                 (
                     hex(settings.color(Color::BarFill)),
                     hex(settings.color(Color::BarStripe)),
                 ),
             )
         };
+        let id = ElementId::from("season-console");
+        let logging = match flags.state {
+            State::Idle => false,
+            State::Preparing | State::LoggingIn | State::Downloading => true,
+            State::Applying | State::Paused | State::Failed => !self.log.is_empty(),
+        };
+        let open = if logging && self.console { 1. } else { 0. };
+        let grow = motion::transition(sub(&id, "grow"), open, SLOW, EASE_OUT_CUBIC, window, cx);
         let cuts = !super::dialogs::cuts(&self.scan).is_empty();
+        let row = buttons(&flags, &self.installs, hm, self.season.hm_beta, cuts);
+        let mut acts = row.iter().map(|button| button.act);
+        let host = acts.find(|act| logging && !matches!(act, Act::Play | Act::Stop));
         let mut actions = div().flex().flex_none().items_center().gap(px(8.));
-        for button in buttons(&flags, &self.installs, hm, self.season.hm_beta, cuts) {
+        for button in row {
             actions = actions.child(match self.game_args.renderer {
                 Some(renderer) if button.act == Act::Play => {
                     self.split(button, renderer, window, cx)
                 }
+                _ if host == Some(button.act) => {
+                    let caret = caret(id.clone(), button.primary, open, window, cx)
+                        .debug_selector(|| "console-arrow".to_owned())
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.console = !page.console;
+                            cx.notify();
+                        }));
+                    self.paired(button, caret, window, cx).into_any_element()
+                }
                 _ => self.control(button, window, cx).into_any_element(),
             });
         }
-        let mut transfer = div().flex().flex_1().min_w_0().items_center().gap(px(12.));
-        if let Some(bar) = bar {
+        let transfer = bar.map(|bar| {
             let fill = motion::progress("season-fill", bar.progress, SLOW, EASE_OUT, window, cx);
             let track = transfer_bar("season-transfer", fill, tones, bar.paused, window, cx);
-            transfer = transfer.child(track.flex_1().min_w_0()).child(
-                div()
-                    .flex_none()
-                    .top(px(1.))
-                    .face(FONT_DISPLAY_BOLD, PERCENT)
-                    .line_height(px(PERCENT))
-                    .text_color(TEXT.solid())
-                    .child(format!("{}%", bar.percent)),
-            );
-        }
-        let shelf = shelf(&flags, &self.installs, hm, minutes, any_playtime, protons);
-        let time = shelf.time.then(|| {
-            panel().flex().flex_none().h(px(32.)).child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .pl(px(0.35 * REM))
-                    .pr(px(0.6 * REM))
-                    .child(self.tool(Tool::Clock, true, window, cx))
-                    .child(box_text(format_playtime(minutes))),
-            )
-        });
-        let tools = (!shelf.tools.is_empty()).then(|| {
-            let tools = shelf.tools.iter();
-            let tools = tools.map(|(tool, enabled)| self.tool(*tool, *enabled, window, cx));
-            icon_box()
-                .bg(SURFACE.solid())
-                .children(tools.collect::<Vec<_>>())
-        });
-        let side = (time.is_some() || tools.is_some()).then(|| {
             div()
                 .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(8.))
-                .ml_auto()
-                .children(time)
-                .children(tools)
-        });
-        let log = (!self.log.is_empty() && flags.state != State::Idle).then(|| {
-            div()
-                .flex()
-                .flex_col()
                 .flex_1()
-                .min_h_0()
-                .mt(px(12.))
-                .child(log_box("season-log", &self.log, window, cx))
+                .items_center()
+                .gap(px(12.))
+                .child(track.flex_1().min_w(px(TRACK)))
+                .child(
+                    div()
+                        .flex_none()
+                        .top(px(1.))
+                        .face(FONT_DISPLAY_BOLD, PERCENT)
+                        .line_height(px(PERCENT))
+                        .text_color(TEXT.solid())
+                        .child(format!("{}%", bar.percent)),
+                )
+        });
+        let mut edition = |label, hm| {
+            segment(label, hm == self.hm, window, cx)
+                .on_click(cx.listener(move |page, _, _, cx| page.set_edition(hm, cx)))
+        };
+        let editions = self.season.hm_available.then(|| {
+            segments()
+                .h(px(32.))
+                .child(edition("Throwback", false).rounded_l(px(7.)))
+                .child(edition("Heated Metal", true).rounded_r(px(7.)))
+        });
+        let side = div()
+            .flex()
+            .flex_none()
+            .gap(px(8.))
+            .ml_auto()
+            .children(editions)
+            .children(self.facts());
+        let console = (grow > 0.).then(|| {
+            let log = log_box("season-log", &self.log, window, cx)
+                .debug_selector(|| "console".to_owned())
+                .mt(px(CONSOLE_GAP))
+                .h(px(CONSOLE));
+            div()
+                .overflow_hidden()
+                .when(grow < 1., |fold| fold.h(px((CONSOLE_GAP + CONSOLE) * grow)))
+                .child(log)
         });
         div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
             .child(
                 div()
                     .flex()
-                    .flex_none()
                     .flex_wrap()
                     .items_center()
                     .gap(px(12.))
-                    .mt(px(16.))
                     .child(actions)
-                    .child(transfer)
-                    .children(side),
+                    .children(transfer)
+                    .child(side),
             )
-            .children(log)
+            .children(console)
     }
 }
 
@@ -1015,7 +1085,7 @@ mod tests {
     }
 
     #[test]
-    fn the_right_side_follows_the_play_time_rules() {
+    fn the_tools_follow_the_play_time_rules() {
         let still = idle();
         let quiet = Downloader::default();
         let free = flags(true, &quiet, &still);
@@ -1077,7 +1147,8 @@ mod tests {
         assert_eq!(locked.1.last(), Some(&(Tool::Uninstall, false)));
 
         let paused = flags(true, &loading(State::Paused, true, false), &still);
-        assert_eq!(look(&paused, &both, true, 744, true, None), (false, vec![]));
+        let locked = look(&paused, &both, true, 744, true, None);
+        assert_eq!(locked.1.last(), Some(&(Tool::Uninstall, false)));
     }
 
     #[test]

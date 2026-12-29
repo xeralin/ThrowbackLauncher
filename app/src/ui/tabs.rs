@@ -2,12 +2,15 @@ use std::time::Duration;
 
 use crate::ui::{Bound, px, units};
 use gpui::{
-    App, Bounds, CursorStyle, Div, ElementId, InteractiveElement, ParentElement, Pixels,
+    App, Bounds, CursorStyle, Div, ElementId, InteractiveElement, ParentElement, Pixels, Stateful,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
 };
 
-use crate::ui::motion::{self, EASE_OUT, FAST, sub};
-use crate::ui::theme::{BORDER, FONT_MONO_12, TEXT, TEXT_LABEL, TEXT_MUTED, Theme, Typeface};
+use crate::ui::motion::{self, EASE_IN_OUT, EASE_OUT, FAST, sub};
+use crate::ui::theme::{
+    BORDER, FONT_DISPLAY_BOLD, FONT_MONO_12, SURFACE, SURFACE_2, TEXT, TEXT_LABEL, TEXT_MUTED,
+    TEXT_UI, Theme, Typeface,
+};
 
 const INDICATOR: Duration = Duration::from_millis(300);
 const GAP: f32 = 4.;
@@ -18,14 +21,15 @@ pub struct Tab {
     pub disabled: bool,
 }
 
-fn group(
-    key: ElementId,
+pub fn tabs(
+    id: &'static str,
     items: &[Tab],
     active: usize,
     on_select: Bound<usize>,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    let key = ElementId::from(id);
     let action = Theme::get(cx).action.solid();
     let spans = window.use_keyed_state(sub(&key, "spans"), cx, |_, _| Vec::<Bounds<Pixels>>::new());
     let (left, width) = {
@@ -73,68 +77,63 @@ fn group(
         };
         tabs = tabs.child(tab.px(px(PAD)).child(item.label.to_uppercase()));
     }
-    div().child(tabs).child(
-        div()
-            .absolute()
-            .left(px(left))
-            .bottom(px(-1.))
-            .w(px(width))
-            .h(px(2.))
-            .bg(action),
-    )
+    let indicator = div()
+        .absolute()
+        .left(px(left))
+        .bottom(px(-1.))
+        .w(px(width))
+        .h(px(2.))
+        .bg(action);
+    let rule = div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(1.))
+        .bg(BORDER.solid());
+    div()
+        .flex()
+        .justify_between()
+        .pb(px(1.))
+        .child(rule)
+        .child(div().child(tabs).child(indicator))
 }
 
-fn row() -> Div {
-    div().flex().justify_between().pb(px(1.)).child(
-        div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .h(px(1.))
-            .bg(BORDER.solid()),
-    )
+pub fn segments() -> Div {
+    div()
+        .flex()
+        .gap(px(1.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(BORDER.solid())
+        .bg(BORDER.solid())
 }
 
-fn plain(labels: &[&'static str]) -> Vec<Tab> {
-    let enabled = |label: &&'static str| Tab {
-        label,
-        disabled: false,
-    };
-    labels.iter().map(enabled).collect()
-}
-
-pub fn tabs_of(
-    id: &'static str,
-    items: &[Tab],
-    active: usize,
-    on_select: Bound<usize>,
+pub fn segment(
+    label: &'static str,
+    active: bool,
     window: &mut Window,
     cx: &mut App,
-) -> Div {
-    row().child(group(id.into(), items, active, on_select, window, cx))
-}
-
-pub fn tabs(
-    id: &'static str,
-    labels: &[&'static str],
-    active: usize,
-    on_select: Bound<usize>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Div {
-    tabs_of(id, &plain(labels), active, on_select, window, cx)
-}
-
-pub fn options(
-    id: &'static str,
-    items: &[&'static str],
-    active: usize,
-    on_select: Bound<usize>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Div {
-    group(id.into(), &plain(items), active, on_select, window, cx)
+) -> Stateful<Div> {
+    let id = ElementId::from(label);
+    let hover = motion::hover(&id, FAST, window, cx);
+    let lit = if active { 1. } else { 0. };
+    let lit = motion::transition(sub(&id, "active"), lit, FAST, EASE_IN_OUT, window, cx);
+    div()
+        .id(id)
+        .flex()
+        .flex_grow_1()
+        .items_center()
+        .justify_center()
+        .min_h(px(30.))
+        .px(px(9.5))
+        .bg(SURFACE.mix(SURFACE_2, lit).solid())
+        .face(FONT_DISPLAY_BOLD, TEXT_UI)
+        .text_color(TEXT_MUTED.mix(TEXT, lit.max(hover.amount)).solid())
+        .whitespace_nowrap()
+        .map(|element| hover.follow(element))
+        .debug_selector(move || label.to_owned())
+        .child(div().top(px(1.)).child(label))
 }
 
 #[cfg(test)]
@@ -156,7 +155,7 @@ mod tests {
             let tab = |label, disabled| Tab { label, disabled };
             let labels = ["One", "Two", "Three", "Four"];
             let store = shown.clone();
-            tabs_of(
+            tabs(
                 "probe",
                 &[0, 1, 2, 3].map(|index| tab(labels[index], disabled[index])),
                 active,

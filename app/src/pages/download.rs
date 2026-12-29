@@ -3,15 +3,17 @@ use std::rc::Rc;
 use crate::ui::{frame, px, units};
 use backend::manifest::SeasonEntry;
 use gpui::{
-    AnyElement, AppContext, Context, Div, ElementId, Entity, InteractiveElement, IntoElement,
-    KeystrokeEvent, ParentElement, Render, RetainAllImageCache, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    AnyElement, AppContext, Context, Corners, Div, ElementId, Entity, InteractiveElement,
+    IntoElement, KeystrokeEvent, ObjectFit, ParentElement, Render, Resource, RetainAllImageCache,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, canvas,
+    container_query, div, fill, prelude::FluentBuilder,
 };
 
+use crate::assets;
 use crate::model::Launcher;
 use crate::shell;
 use crate::ui::input::{Hooks, TextInput, text_field, typing};
-use crate::ui::key_art::key_art;
+use crate::ui::key_art::{WIDEST, backdrop};
 use crate::ui::modal::covering;
 use crate::ui::motion::{self, Bezier, EASE_IN_OUT, FAST, SLOW, sub};
 use crate::ui::theme::{
@@ -42,6 +44,54 @@ fn title(content: impl Into<SharedString>) -> Div {
         .line_height(px(TITLE))
         .text_color(ON_ART.solid())
         .child(content.into())
+}
+
+fn picture(
+    key: &str,
+    zoom: f32,
+    veil: f32,
+    cache: &Entity<RetainAllImageCache>,
+) -> impl IntoElement {
+    let (key, cache) = (key.to_owned(), cache.clone());
+    container_query(move |frame, window, cx| {
+        let covering = frame.width.max(frame.height * WIDEST);
+        let sharp = f32::from(covering) * window.scale_factor();
+        let variants = [sharp, 0.].map(|width| {
+            let path = Resource::Embedded(assets::key_art(&key, width));
+            cache.update(cx, |cache, cx| cache.load(&path, window, cx))
+        });
+        let image = variants.into_iter().flatten().find_map(Result::ok);
+        let grown = frame.map(|side| side * zoom);
+        let shift = frame.map(|side| side * (1. - zoom) / 2.);
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                frame::rounded(bounds, window, |part, corners, window| {
+                    let whole = image.as_ref().map_or(part, |image| {
+                        ObjectFit::Cover.get_bounds(bounds, image.size(0))
+                    });
+                    let corners = if whole.intersect(&part) == part {
+                        corners
+                    } else {
+                        Corners::default()
+                    };
+                    if let Some(image) = &image {
+                        let image = image.clone();
+                        let drawn = window.paint_image(part, whole, corners, image, 0, false);
+                        drawn.ok();
+                    } else {
+                        window.paint_quad(fill(part, backdrop()).corner_radii(corners));
+                    }
+                    window.paint_quad(fill(part, BLACK.alpha(veil)).corner_radii(corners));
+                });
+            },
+        )
+        .absolute()
+        .left(shift.width)
+        .top(shift.height)
+        .w(grown.width)
+        .h(grown.height)
+    })
 }
 
 impl DownloadPage {
@@ -144,13 +194,12 @@ impl DownloadPage {
                 let key = season.key.clone();
                 move |_, window, cx| shell::open_season(&key, false, window, cx)
             })
-            .child(key_art(&season.key, false, 0., 1. + ZOOM * zoom, &self.art))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(BLACK.alpha(VEIL.0 + (VEIL.1 - VEIL.0) * veil)),
-            )
+            .child(picture(
+                &season.key,
+                1. + ZOOM * zoom,
+                VEIL.0 + (VEIL.1 - VEIL.0) * veil,
+                &self.art,
+            ))
             .child(
                 title(season.code.clone())
                     .absolute()

@@ -1,39 +1,36 @@
 use crate::ui::px;
 use gpui::{
-    Div, Entity, ObjectFit, ParentElement, RetainAllImageCache, SharedString, Styled, StyledImage,
-    container_query, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder,
-    relative,
+    Background, Div, Entity, ObjectFit, ParentElement, RetainAllImageCache, SharedString, Styled,
+    StyledImage, container_query, div, img, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder, relative,
 };
 
 use crate::assets;
 use crate::ui::theme::{BG, BLACK, Srgb, hex};
 
 const BACKDROP: Srgb = hex(0x1a0d12);
-const WIDEST: f32 = 3.2;
+pub const WIDEST: f32 = 3.2;
 const FADE: f32 = 0.7;
 
-pub fn key_art(
-    name: &str,
-    fade: bool,
-    radius: f32,
-    zoom: f32,
-    cache: &Entity<RetainAllImageCache>,
-) -> Div {
+pub fn backdrop() -> Background {
+    linear_gradient(
+        135.,
+        linear_color_stop(BACKDROP.solid(), 0.),
+        linear_color_stop(BG.solid(), 1.),
+    )
+}
+
+pub fn key_art(name: &str, fade: bool, radius: f32, cache: &Entity<RetainAllImageCache>) -> Div {
     let (name, cache) = (name.to_owned(), cache.clone());
     let picture = container_query(move |frame, window, _| {
         let covering = frame.width.max(frame.height * WIDEST);
         let sharp = assets::key_art(&name, f32::from(covering) * window.scale_factor());
         let quick = assets::key_art(&name, 0.);
-        let grown = frame.map(|side| side * zoom);
-        let shift = frame.map(|side| side * (1. - zoom) / 2.);
         let layer = |path: SharedString| {
             img(path)
                 .image_cache(&cache)
                 .absolute()
-                .left(shift.width)
-                .top(shift.height)
-                .w(grown.width)
-                .h(grown.height)
+                .size_full()
                 .rounded(px(radius))
                 .object_fit(ObjectFit::Cover)
         };
@@ -46,11 +43,7 @@ pub fn key_art(
         .absolute()
         .inset_0()
         .rounded(px(radius))
-        .bg(linear_gradient(
-            135.,
-            linear_color_stop(BACKDROP.solid(), 0.),
-            linear_color_stop(BG.solid(), 1.),
-        ))
+        .bg(backdrop())
         .child(picture)
         .when(fade, |art| art.child(shade(radius)))
 }

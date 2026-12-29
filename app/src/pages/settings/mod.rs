@@ -9,12 +9,10 @@ use gpui::{
 use backend::env::IS_WINDOWS;
 
 use crate::model::Launcher;
-use crate::ui::tabs::tabs;
+use crate::ui::tabs::{Tab, tabs};
 
 use appearance::Appearance;
 use general::General;
-
-const TABS: [&str; 2] = ["General", "Appearance"];
 
 enum Body {
     General(General),
@@ -101,6 +99,11 @@ impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = units(frame::area(window).size.width);
         let select = bind(cx, |this, tab, window, cx| this.select(tab, window, cx));
+        let tab = |label| Tab {
+            label,
+            disabled: false,
+        };
+        let entries = ["General", "Appearance"].map(tab);
         let active = self.tab();
         let body = match &mut self.body {
             Body::General(general) => general.render(&self.launcher, viewport, window, cx),
@@ -110,7 +113,7 @@ impl Render for SettingsPage {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(tabs("settings-tabs", &TABS, active, select, window, cx))
+            .child(tabs("settings-tabs", &entries, active, select, window, cx))
             .child(body)
     }
 }

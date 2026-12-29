@@ -7,11 +7,11 @@ use gpui::{
     div, point,
 };
 
+use crate::model::download::HISTORY_LINES;
 use crate::ui::motion::sub;
 use crate::ui::selectable::{autoscroll, selectable, selection, selection_area};
 use crate::ui::theme::{BORDER, FONT_MONO, TEXT_LABEL, TEXT_MUTED, Typeface, WELL};
 
-const CAP: usize = 1000;
 const NEAR_END: f32 = 4.;
 
 #[derive(Default)]
@@ -24,7 +24,7 @@ impl Log {
     pub fn push(&mut self, payload: &str) {
         self.lines
             .extend(payload.split('\n').map(SharedString::new));
-        let surplus = self.lines.len().saturating_sub(CAP);
+        let surplus = self.lines.len().saturating_sub(HISTORY_LINES);
         self.lines.drain(..surplus);
         self.first += surplus as u64;
     }
@@ -36,7 +36,7 @@ impl Log {
             tail.eq(history.iter().take(*kept))
         });
         let kept = kept.unwrap_or_default();
-        if kept < self.lines.len() && history.len() < CAP {
+        if kept < self.lines.len() && history.len() < HISTORY_LINES {
             self.first += self.lines.len() as u64;
             self.lines.clear();
             self.lines.extend(history.iter().map(SharedString::new));
@@ -132,8 +132,6 @@ pub fn log_box(id: impl Into<ElementId>, log: &Log, window: &mut Window, cx: &mu
     let frame = div()
         .flex()
         .flex_col()
-        .flex_1()
-        .min_h(px(96.))
         .rounded(px(8.))
         .border_1()
         .border_color(BORDER.solid())
@@ -168,16 +166,10 @@ mod tests {
         let (shown, stash) = (log.clone(), Rc::new(RefCell::new(None)));
         let keep = stash.clone();
         let cx = mount(cx, move |window, cx| {
-            let element = log_box("log", &shown.borrow(), window, cx);
+            let element = log_box("log", &shown.borrow(), window, cx).h(px(100.));
             let tail = window.use_keyed_state("log", cx, |_, _| -> Tail { unreachable!() });
             *keep.borrow_mut() = Some(tail.read(cx).scroll.clone());
-            div()
-                .flex()
-                .flex_col()
-                .w(px(200.))
-                .h(px(100.))
-                .child(element)
-                .into_any_element()
+            div().w(px(200.)).child(element).into_any_element()
         });
         let scroll = stash.borrow_mut().take().expect("scroll handle");
         (scroll, cx)
@@ -201,10 +193,13 @@ mod tests {
         let mut log = Log::default();
         log.push("a\nb");
         assert_eq!(log.lines, ["a", "b"]);
-        for _ in 0..CAP {
+        for _ in 0..HISTORY_LINES {
             log.push("x");
         }
-        assert_eq!((log.lines.len(), log.first, log.end()), (CAP, 2, 1002));
+        assert_eq!(
+            (log.lines.len(), log.first, log.end()),
+            (HISTORY_LINES, 2, 1002)
+        );
         log.follow(&VecDeque::from(["c".to_owned(), "d".to_owned()]));
         assert_eq!((log.lines.len(), log.first), (2, 1002));
         log.follow(&VecDeque::new());
@@ -275,10 +270,9 @@ mod tests {
         let keep = stash.clone();
         let cx = mount(cx, move |window, cx| {
             let page = scroll("page", window, cx);
-            let element = log_box("log", &log.borrow(), window, cx);
+            let boxed = log_box("log", &log.borrow(), window, cx).h(px(100.));
             let tail = window.use_keyed_state("log", cx, |_, _| -> Tail { unreachable!() });
             *keep.borrow_mut() = Some((tail.read(cx).scroll.clone(), page.handle().clone()));
-            let boxed = div().flex().flex_col().h(px(100.)).child(element);
             page.area(
                 div()
                     .w(px(200.))
@@ -411,7 +405,7 @@ mod tests {
     #[gpui::test]
     fn selection_stays_on_its_line_when_the_cap_drops_the_oldest(cx: &mut TestAppContext) {
         let log = Rc::new(RefCell::new(Log::default()));
-        for number in 0..CAP {
+        for number in 0..HISTORY_LINES {
             log.borrow_mut().push(&format!("line {number}"));
         }
         let (_, cx) = probe(&log, cx);

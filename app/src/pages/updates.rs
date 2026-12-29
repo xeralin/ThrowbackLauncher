@@ -19,14 +19,15 @@ use crate::model::update::Updater;
 use crate::notices::RATE_LIMIT;
 use crate::ui::button::{icon_button, primary, refresh_button};
 use crate::ui::icon::{GITHUB, PACKAGE, icon};
-use crate::ui::kit::{disable, external, icon_box, list_row, truncate, version_chip};
+use crate::ui::kit::{box_text, disable, external, icon_box, list_row, truncate, version_chip};
 use crate::ui::markdown::{self, Block};
 use crate::ui::modal::Modal;
 use crate::ui::motion::{self, EASE, EASE_IN_OUT, EASE_OUT_CUBIC, FAST, SLOW, sub};
 use crate::ui::prose;
+use crate::ui::tabs::{segment, segments};
 use crate::ui::theme::{
-    BG, BLACK, BORDER, FONT_BODY, FONT_DISPLAY_BOLD, REM, SURFACE, SURFACE_2, TEXT, TEXT_MUTED,
-    TEXT_UI, Theme, Typeface, WELL, shadow,
+    BG, BLACK, BORDER, FONT_BODY, FONT_DISPLAY_BOLD, REM, SURFACE_2, TEXT, TEXT_MUTED, TEXT_UI,
+    Theme, Typeface, WELL, shadow,
 };
 use crate::ui::toast;
 use crate::ui::turned::{CHEVRON_DOWN, Pose, glyph};
@@ -43,8 +44,6 @@ const STAGGER: Duration = Duration::from_millis(60);
 const REVEAL_SHARE: f32 = 0.08;
 const REVEAL_MARGIN: f32 = 30.;
 const CORNER_MASK: f32 = 3.;
-const CAP_SHIFT: f32 = 1.;
-const SEGMENT_PAD: f32 = 9.5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stage {
@@ -102,14 +101,6 @@ fn boxed() -> Div {
         .border_1()
         .border_color(BORDER.solid())
         .bg(WELL.solid())
-}
-
-fn caption(content: impl Into<SharedString>) -> Div {
-    div()
-        .top(px(CAP_SHIFT))
-        .face(FONT_DISPLAY_BOLD, TEXT_UI)
-        .whitespace_nowrap()
-        .child(content.into())
 }
 
 fn row() -> Div {
@@ -386,42 +377,6 @@ impl UpdatesPage {
             .children(footer)
     }
 
-    fn segment(
-        &self,
-        component: Component,
-        listed: bool,
-        active: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let id = ElementId::from(("history", component as usize));
-        let hover = motion::hover(&id, FAST, window, cx);
-        let lit = if active { 1. } else { 0. };
-        let lit = motion::transition(sub(&id, "active"), lit, FAST, EASE_IN_OUT, window, cx);
-        let color = if listed {
-            TEXT_MUTED.mix(TEXT, lit.max(hover.amount)).solid()
-        } else {
-            TEXT_MUTED.alpha(0.4)
-        };
-        let segment = div()
-            .id(id)
-            .flex()
-            .flex_grow_1()
-            .items_center()
-            .justify_center()
-            .h(px(30.))
-            .px(px(SEGMENT_PAD))
-            .bg(SURFACE.mix(SURFACE_2, lit).solid())
-            .text_color(color)
-            .child(caption(component.name()));
-        if !listed {
-            return segment.cursor(CursorStyle::OperationNotAllowed);
-        }
-        segment
-            .map(|element| hover.follow(element))
-            .on_click(cx.listener(move |this, _, _, cx| this.pick(component, cx)))
-    }
-
     fn entry(
         &self,
         id: ElementId,
@@ -460,12 +415,7 @@ impl UpdatesPage {
             .rounded(px(6.))
             .map(|element| hover.follow(element))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(index, cx)))
-            .children(
-                state
-                    .date
-                    .clone()
-                    .map(|date| caption(date).text_color(TEXT.solid())),
-            )
+            .children(state.date.clone().map(|date| box_text(date).top(px(1.))))
             .child(div().flex_1())
             .child(version_chip(&release.version))
             .child(arrow);
@@ -507,19 +457,17 @@ impl UpdatesPage {
 
     fn history(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let (shown, releases) = self.shown()?;
-        let mut selector = div()
-            .self_start()
-            .flex()
-            .flex_wrap()
-            .gap(px(1.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(BORDER.solid())
-            .bg(BORDER.solid());
+        let mut selector = segments().self_start().flex_wrap();
         for (component, listed) in &self.history {
-            let active = component == shown;
-            let segment = self.segment(*component, !listed.is_empty(), active, window, cx);
-            selector = selector.child(segment);
+            let component = *component;
+            let segment = segment(component.name(), component == *shown, window, cx);
+            selector = selector.child(if listed.is_empty() {
+                segment
+                    .text_color(TEXT_MUTED.alpha(0.4))
+                    .cursor(CursorStyle::OperationNotAllowed)
+            } else {
+                segment.on_click(cx.listener(move |this, _, _, cx| this.pick(component, cx)))
+            });
         }
         let mask = div()
             .absolute()

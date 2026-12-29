@@ -1,9 +1,9 @@
 use std::mem;
 
 use gpui::{
-    AnyElement, App, Bounds, CursorStyle, Decorations, Div, ElementId, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, ResizeEdge, Size, Stateful,
-    StatefulInteractiveElement, Styled, Tiling, Window, WindowBackgroundAppearance,
+    AnyElement, App, Bounds, ContentMask, Corners, CursorStyle, Decorations, Div, ElementId, Hsla,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, ResizeEdge, Size,
+    Stateful, StatefulInteractiveElement, Styled, Tiling, Window, WindowBackgroundAppearance,
     WindowControlArea, div, point, prelude::FluentBuilder, size,
 };
 
@@ -53,6 +53,35 @@ fn line(window: &Window) -> Pixels {
 
 pub fn radius(window: &Window) -> Pixels {
     gpui::px(if floating(window) { RADIUS - LINE } else { 0. })
+}
+
+pub fn rounded(
+    whole: Bounds<Pixels>,
+    window: &mut Window,
+    paint: impl Fn(Bounds<Pixels>, Corners<Pixels>, &mut Window),
+) {
+    let (area, radius) = (area(window), radius(window));
+    let side = 2. * radius;
+    let (left, right) = (area.left() + side, area.right() - side);
+    let (low, bottom) = (area.bottom() - side, area.bottom());
+    let above = Bounds::from_corners(area.origin, point(area.right(), low));
+    let between = Bounds::from_corners(point(left, low), point(right, bottom));
+    for bounds in [above, between] {
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            paint(whole, Corners::default(), window);
+        });
+    }
+    let corner = |x| Bounds::new(point(x, low), size(side, side));
+    let bottom_left = Corners {
+        bottom_left: radius,
+        ..Corners::default()
+    };
+    let bottom_right = Corners {
+        bottom_right: radius,
+        ..Corners::default()
+    };
+    paint(corner(area.left()), bottom_left, window);
+    paint(corner(right), bottom_right, window);
 }
 
 pub fn veil(window: &Window) -> Pixels {

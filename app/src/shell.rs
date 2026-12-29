@@ -35,6 +35,7 @@ use crate::ui::{Dismiss, FocusNext, FocusPrevious, modal, toast};
 const FAQ_URL: &str = "https://xeralin.github.io/ThrowbackFAQ/";
 const BLINK: Duration = Duration::from_secs(1);
 const TOPBAR: f32 = 52.;
+const TIGHT: f32 = 700.;
 const SLIDE: Duration = Duration::from_millis(320);
 pub const ENTER: Duration = Duration::from_millis(350);
 
@@ -239,6 +240,24 @@ fn cursor(id: &'static str, window: &Window) -> AnyElement {
         |mark, progress| mark.opacity(if progress < 0.5 { 1. } else { 0. }),
     )
     .into_any_element()
+}
+
+fn crumb(
+    id: &'static str,
+    label: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let id = ElementId::from(id);
+    let hover = motion::hover(&id, FAST, window, cx);
+    div()
+        .id(id)
+        .occlude()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_color(TEXT_MUTED.mix(TEXT, hover.amount).solid())
+        .map(|element| hover.follow(element))
+        .child(label)
 }
 
 impl Shell {
@@ -618,28 +637,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let home = ElementId::from("crumb-home");
-        let hover = motion::hover(&home, FAST, window, cx);
         let detail = self.detail.as_ref();
+        let tight = detail.is_some() && units(frame::area(window).size.width) < TIGHT;
         let tools = match detail {
-            Some(_) => None,
+            Some(detail) => detail
+                .season
+                .update(cx, |season, cx| season.tools(tight, window, cx)),
             None => self.tools.as_ref().and_then(|tools| tools(window, cx)),
         };
-        let list = ElementId::from("crumb-list");
-        let list_hover = motion::hover(&list, FAST, window, cx);
         let place = match detail {
             Some(detail) => div()
                 .flex()
                 .child(
-                    div()
-                        .id(list)
-                        .occlude()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_color(TEXT_MUTED.mix(TEXT, list_hover.amount).solid())
-                        .map(|element| list_hover.follow(element))
-                        .on_click(cx.listener(|this, _, _, cx| this.close_season(cx)))
-                        .child(self.page.label()),
+                    crumb("crumb-list", self.page.label(), window, cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.close_season(cx))),
                 )
                 .child(" / ")
                 .child(
@@ -667,18 +678,14 @@ impl Shell {
             .text_color(TEXT_MUTED.solid())
             .whitespace_nowrap();
         frame::grip("topbar", bar, window, cx)
-            .child(
-                div()
-                    .id(home)
-                    .occlude()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_color(TEXT_MUTED.mix(TEXT, hover.amount).solid())
-                    .map(|element| hover.follow(element))
-                    .on_click(cx.listener(|this, _, window, cx| this.open(Page::Home, window, cx)))
-                    .child("Launcher"),
-            )
-            .child(" / ")
+            .when(!tight, |bar| {
+                bar.child(
+                    crumb("crumb-home", "Launcher", window, cx).on_click(
+                        cx.listener(|this, _, window, cx| this.open(Page::Home, window, cx)),
+                    ),
+                )
+                .child(" / ")
+            })
             .child(place)
             .child(cursor("blink-crumb", window))
             .child(div().flex_1())
@@ -697,7 +704,7 @@ impl Render for Shell {
             Some(detail) => AnyView::from(detail.season.clone()),
             None => self.view.clone(),
         };
-        let bleed = self.page == Page::Download && detail.is_none();
+        let bleed = self.page == Page::Download || detail.is_some();
         let page = scroll(("page", shown.entity_id()), window, cx);
         if let Some(top) = self.restore.take() {
             page.handle().set_offset(point(px(0.), -top));

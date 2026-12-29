@@ -99,8 +99,8 @@ fn proton_steps(window: &mut Window, cx: &mut App) -> Div {
         .child(inline("proton-pick", "Pick it under", STEP, window, cx))
         .child(mark)
         .child(inline(
-            "proton-tab",
-            "in the **Manage** tab",
+            "proton-page",
+            "on the season page",
             STEP,
             window,
             cx,

@@ -163,7 +163,7 @@ impl Activity {
             .border_1()
             .border_color(BORDER.mix(glow.edge, hover.amount).solid())
             .shadow(vec![shadow(0., 0., GLOW, 0., halo.into())])
-            .child(key_art(name, !hm, CORNER - 1., 1., art))
+            .child(key_art(name, !hm, CORNER - 1., art))
             .child(
                 div()
                     .id(sub(&id, "open"))

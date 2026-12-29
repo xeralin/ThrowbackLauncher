@@ -14,9 +14,10 @@ use crate::data::season_info::{self, Map, Operator};
 use crate::ui::key_art::shade;
 use crate::ui::kit::{box_text, code_chip, panel, truncate};
 use crate::ui::prose::{Prose, inline};
+use crate::ui::tabs::segments;
 use crate::ui::theme::{
-    BORDER, FONT_BODY, FONT_DISPLAY_BOLD, ON_ART, REM, SURFACE_2, TEXT, TEXT_MUTED, TEXT_UI,
-    Typeface,
+    BORDER, FONT_BODY, FONT_DISPLAY_BOLD, ON_ART, REM, SURFACE, SURFACE_2, TEXT, TEXT_MUTED,
+    TEXT_UI, Typeface,
 };
 
 const REPOSITORY: &str =
@@ -53,13 +54,11 @@ fn operator(index: usize, operator: &Operator, window: &mut Window, cx: &mut App
     let gadget = format!("**{}** — {}", operator.gadget_name, operator.gadget_desc);
     panel()
         .flex()
-        .h(px(CARD))
-        .overflow_hidden()
+        .min_h(px(CARD))
         .child(
             div()
                 .flex_none()
                 .w(px(48.))
-                .h_full()
                 .rounded_l(px(7.))
                 .border_r_1()
                 .border_color(BORDER.solid())
@@ -81,6 +80,7 @@ fn operator(index: usize, operator: &Operator, window: &mut Window, cx: &mut App
                 .justify_center()
                 .gap(px(4.))
                 .px(px(12.))
+                .py(px(4.))
                 .child(name(truncate(operator.name)))
                 .child(
                     inline(("gadget", index), &gadget, GADGET, window, cx)
@@ -91,7 +91,7 @@ fn operator(index: usize, operator: &Operator, window: &mut Window, cx: &mut App
 
 fn map(map: &Map) -> Div {
     div()
-        .h(px(CARD))
+        .min_h(px(CARD))
         .rounded(px(8.))
         .border_1()
         .border_color(BORDER.solid())
@@ -141,8 +141,7 @@ fn cell(content: impl IntoElement) -> Div {
         .flex()
         .items_center()
         .px(px(0.6 * REM))
-        .border_r_1()
-        .border_color(BORDER.solid())
+        .bg(SURFACE.solid())
         .child(content)
 }
 
@@ -169,11 +168,11 @@ impl SeasonPage {
         let season = &self.season;
         let mut cards: Vec<AnyElement> = Vec::new();
         type Rows = Vec<Cow<'static, str>>;
-        let (highlights, requirements, release): (Rows, Rows, SharedString) = if self.hm {
+        let (highlights, requirements): (Rows, Rows) = if self.hm {
             let scripting = if season.hm_beta {
                 "**Lua** scripting language and in-game map editor"
             } else {
-                "**Quarrel** scripting language and in-game map editor"
+                "**Quirrel** scripting language and in-game map editor"
             };
             let overlays = if IS_WINDOWS {
                 "Disable external overlays like **Overwolf**"
@@ -187,8 +186,6 @@ impl SeasonPage {
                 Some(overlays),
                 season.hm_beta.then_some(ARCHIVE),
             ];
-            let stamp = self.installs.hm.built.filter(|stamp| *stamp > 0);
-            let date = stamp.filter(|_| season.hm_beta).and_then(built);
             (
                 vec![
                     REPOSITORY.into(),
@@ -196,7 +193,6 @@ impl SeasonPage {
                     "Unrestricted **Unlock All** and weapon inspection".into(),
                 ],
                 requirements.into_iter().flatten().map(Cow::from).collect(),
-                date.map_or(entry.release.into(), SharedString::from),
             )
         } else {
             for (index, card) in entry.operators.iter().enumerate() {
@@ -207,54 +203,54 @@ impl SeasonPage {
             (
                 rows.chain(occasions(events(&season.build))).collect(),
                 Vec::new(),
-                entry.release.into(),
             )
         };
-        let space = units(room) - SIDE - 16.;
-        let columns = ((space + CARD_GAP) / (CARD_WIDTH + CARD_GAP))
-            .floor()
-            .max(1.);
-        let cards = div()
-            .grid()
-            .grid_cols(columns as u16)
-            .gap(px(CARD_GAP))
-            .min_w_0()
-            .children(cards);
+        let lists = [
+            list("highlight", &highlights, window, cx),
+            list("requirement", &requirements, window, cx),
+        ];
+        let lists = lists.into_iter().flatten();
+        let grid = |width: f32| {
+            let columns = ((width + CARD_GAP) / (CARD_WIDTH + CARD_GAP)).floor();
+            div()
+                .grid()
+                .grid_cols(columns.max(1.) as u16)
+                .gap(px(CARD_GAP))
+        };
+        if cards.is_empty() {
+            let lists = grid(units(room)).items_start().children(lists);
+            return lists.mt(px(16.));
+        }
+        let cards = grid(units(room) - SIDE - 16.).children(cards);
+        div()
+            .flex()
+            .items_start()
+            .gap(px(16.))
+            .mt(px(16.))
+            .child(cards.flex_1().min_w_0())
+            .child(div().flex_none().w(px(SIDE)).children(lists))
+    }
+
+    pub(super) fn facts(&self) -> Option<Div> {
+        let entry = season_info::entry(&self.season.key)?;
+        let season = &self.season;
+        let stamp = self.installs.hm.built.filter(|stamp| *stamp > 0);
+        let date = stamp.filter(|_| self.hm && season.hm_beta).and_then(built);
+        let release = date.map_or(entry.release.into(), SharedString::from);
         let size = div()
             .face(FONT_BODY, ROW.size)
             .line_height(px(ROW.line))
             .text_color(TEXT_MUTED.solid())
             .whitespace_nowrap()
             .child(format!("{} GB", season.size_gb));
-        let facts = panel()
-            .flex()
-            .flex_none()
+        let facts = segments()
             .h(px(32.))
-            .child(cell(box_text(release)))
-            .child(cell(size).when(season.build.is_empty(), |cell| cell.border_r_0()))
+            .child(cell(box_text(release).top(px(1.))).rounded_l(px(7.)))
+            .child(cell(size).when(season.build.is_empty(), |cell| cell.rounded_r(px(7.))))
             .when(!season.build.is_empty(), |facts| {
-                facts.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .px(px(0.6 * REM))
-                        .child(code_chip(season.build.clone())),
-                )
+                facts.child(cell(code_chip(season.build.clone())).rounded_r(px(7.)))
             });
-        let side = div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .children(list("highlight", &highlights, window, cx))
-            .children(list("requirement", &requirements, window, cx))
-            .child(div().flex().justify_end().child(facts));
-        div()
-            .flex()
-            .items_start()
-            .gap(px(16.))
-            .mt(px(16.))
-            .child(cards.flex_1())
-            .child(side.flex_none().w(px(SIDE)))
+        Some(facts)
     }
 }
 

@@ -154,7 +154,7 @@ pub struct Card {
 impl Card {
     fn art(&self, cache: &Entity<RetainAllImageCache>) -> Div {
         let name = if self.hm { HEATED_METAL_ART } else { &self.key };
-        key_art(name, !self.hm, CORNER, 1., cache)
+        key_art(name, !self.hm, CORNER, cache)
     }
 
     fn caption(&self, button: Option<Stateful<Div>>) -> Div {

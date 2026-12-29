@@ -35,7 +35,7 @@ use super::dialogs::{Picked, pick_file};
 use super::settings::Settings;
 use super::{Edition, Launcher};
 
-const HISTORY_LINES: usize = 1000;
+pub const HISTORY_LINES: usize = 1000;
 const CHUNK: usize = 8192;
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
 const REMOVING_FILES: &str = "Files are still being removed";
@@ -663,6 +663,7 @@ impl Downloader {
         self.target = partial.unwrap_or_else(|| root.join(edition_folder(&key, hm)));
         self.active = Some(Edition { key, hm });
         self.progress = 0.;
+        self.history.clear();
         true
     }
 
@@ -3187,14 +3188,21 @@ mod tests {
     #[gpui::test]
     fn removing_the_paused_download_hands_the_pause_to_the_next_one(cx: &mut TestAppContext) {
         let rig = rig(cx, ACCOUNT, |_, _| {});
+        let logged = |cx: &mut TestAppContext| {
+            rig.launcher
+                .read_with(cx, |it, _| it.download.history().len())
+        };
         rig.download(cx, VANILLA);
+        rig.feed(cx, " 10.00% a\n");
         rig.enqueue(cx, ICE, false, "");
         rig.act(cx, |it, cx| it.set_paused(true, cx));
         assert_eq!(rig.seen(), [done(VANILLA, Outcome::Cancelled)]);
+        assert_eq!(logged(cx), 1);
         rig.act(cx, |it, cx| it.delete_partial(VANILLA, false, cx));
         assert_eq!(rig.seen().len(), 1);
         assert_eq!(rig.state(cx), State::Paused);
         assert_eq!(rig.active(cx), Some(edition(ICE, false)));
+        assert_eq!(logged(cx), 0);
         assert_eq!(rig.stored(), ["Y1S1_BlackIce @lib download"]);
         assert!(rig.store().queue_paused());
         fs::create_dir_all(rig.lib.join(ICE)).unwrap();
