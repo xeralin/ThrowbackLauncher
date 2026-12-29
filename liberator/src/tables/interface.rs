@@ -2367,6 +2367,7 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x38F53A0, 0x38F56D0, 0x38F5A00, 0x38F5D30, 0x3919B78, 0x3919168],
             hook: TreeHook::Fill(0x210),
             notice: None,
+            shortcut: None,
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2429,6 +2430,7 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x38D15B8, 0x38A4928, 0x38D8750, 0x38CE1B0, 0x389CE88, 0x389DE68],
             hook: TreeHook::Fill(0x210),
             notice: None,
+            shortcut: None,
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2491,6 +2493,7 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x375DD38, 0x3743F38, 0x3764ED8, 0x3744238, 0x375ED58],
             hook: TreeHook::Fill(0x1F8),
             notice: None,
+            shortcut: None,
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2553,6 +2556,7 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x36094E8, 0x360AF30, 0x361F470, 0x361F158, 0x360A530],
             hook: TreeHook::Fill(0x200),
             notice: None,
+            shortcut: None,
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2615,6 +2619,12 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x3701628],
             hook: TreeHook::Fill(0x1F8),
             notice: None,
+            shortcut: Some(Shortcut {
+                slot: 0x36250E8,
+                start: 0xE7B410,
+                callback: 0x760,
+                open: 0xE7AFC0,
+            }),
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2677,6 +2687,12 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x32A48A8],
             hook: TreeHook::Fill(0x1E8),
             notice: None,
+            shortcut: Some(Shortcut {
+                slot: 0x329D720,
+                start: 0x1799400,
+                callback: 0x6E0,
+                open: 0x17D6540,
+            }),
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2716,6 +2732,12 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x31CC170],
             hook: TreeHook::Fill(0x1E0),
             notice: None,
+            shortcut: Some(Shortcut {
+                slot: 0x31C6140,
+                start: 0x16F2340,
+                callback: 0x640,
+                open: 0x172B8F0,
+            }),
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2755,6 +2777,12 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x3081478],
             hook: TreeHook::Fill(0x1D0),
             notice: None,
+            shortcut: Some(Shortcut {
+                slot: 0x3082248,
+                start: 0x10E4AB0,
+                callback: 0x638,
+                open: 0x113EB20,
+            }),
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2795,6 +2823,7 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x29D0ED0],
             hook: TreeHook::Fill(0x178),
             notice: Some(0x149F2C0),
+            shortcut: None,
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2832,6 +2861,12 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x2FAB930],
             hook: TreeHook::Fill(0x1B8),
             notice: None,
+            shortcut: Some(Shortcut {
+                slot: 0x2FAA9D8,
+                start: 0x12C96A0,
+                callback: 0x618,
+                open: 0x1322300,
+            }),
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2871,6 +2906,12 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x2F56DF8],
             hook: TreeHook::Fill(0x190),
             notice: None,
+            shortcut: Some(Shortcut {
+                slot: 0x2F50558,
+                start: 0x163CE00,
+                callback: 0x618,
+                open: 0x167BEA0,
+            }),
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2909,6 +2950,12 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x2A3AB90],
             hook: TreeHook::Fill(0x190),
             notice: None,
+            shortcut: Some(Shortcut {
+                slot: 0x298A7E0,
+                start: 0xE59C50,
+                callback: 0x618,
+                open: 0xECCAC0,
+            }),
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2948,6 +2995,7 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x289A250, 0x2899AA0, 0x28941F0, 0x2899FF0],
             hook: TreeHook::Builder(Method { function: 0x12AFD30, slots: &[0x2899C18] }),
             notice: None,
+            shortcut: None,
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -2986,6 +3034,7 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x26C4940, 0x26C43E0, 0x26BFEA0, 0x26C46E0],
             hook: TreeHook::Builder(Method { function: 0x119CEE0, slots: &[0x26C4558] }),
             notice: None,
+            shortcut: None,
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -3024,6 +3073,7 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x26B6160, 0x26BAC80, 0x26BA5E0, 0x26B95C0],
             hook: TreeHook::Builder(Method { function: 0x11B3790, slots: &[0x26BB0A0] }),
             notice: None,
+            shortcut: None,
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -3062,6 +3112,7 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x25C0460, 0x25C1520, 0x25C0E60, 0x25BFBE0],
             hook: TreeHook::Builder(Method { function: 0x111EBD0, slots: &[0x25C1940] }),
             notice: None,
+            shortcut: None,
         }),
         hunt: Some(Hunt {
             locks: &[
@@ -3107,6 +3158,7 @@ pub static BUILDS: &[Build] = &[
             drop: &[0x25845F0, 0x25856B0, 0x2584FF0, 0x2583D70],
             hook: TreeHook::Builder(Method { function: 0x10F3D10, slots: &[0x2585B38] }),
             notice: None,
+            shortcut: None,
         }),
         hunt: Some(Hunt {
             locks: &[

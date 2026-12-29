@@ -3,7 +3,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::builds::{Tree, TreeHook};
 use super::mem::Plain;
-use super::{at, context, in_image, mem, menu_up, quiet};
+use super::{at, context, in_image, mem, menu_up, quiet, shortcut};
 
 const COUNT: u32 = 0x3FFF_FFFF;
 
@@ -147,6 +147,9 @@ fn fill(tree: &Tree, slot: u32) -> Option<()> {
     code(at(tree.custom_game) + u64::from(slot))?;
     CUSTOM_GAME.wrap(at(tree.custom_game), slot, custom_game_fill)?;
     BUILD.store(root_fill, Ordering::Relaxed);
+    if let Some(shortcut) = &tree.shortcut {
+        shortcut::enable(shortcut);
+    }
     mem::replace(entry, root_fill, build as Fill as usize as u64).then_some(())
 }
 

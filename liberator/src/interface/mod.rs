@@ -10,6 +10,7 @@ mod hunt;
 mod intro;
 mod mem;
 mod quit;
+mod shortcut;
 mod step;
 mod topbar;
 mod tree;

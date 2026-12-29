@@ -93,6 +93,14 @@ pub struct Tree {
     pub drop: &'static [u32],
     pub hook: TreeHook,
     pub notice: Option<u32>,
+    pub shortcut: Option<Shortcut>,
+}
+
+pub struct Shortcut {
+    pub slot: u32,
+    pub start: u32,
+    pub callback: u32,
+    pub open: u32,
 }
 
 pub enum TreeHook {
