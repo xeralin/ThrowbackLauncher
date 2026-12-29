@@ -89,7 +89,7 @@ fn is_game(text: &OsStr) -> bool {
 
 fn scan(wanted: ProcessesToUpdate<'_>, kind: ProcessRefreshKind) -> Option<System> {
     let mut system = System::new().ok()?;
-    system.refresh_processes_specifics(wanted, true, kind);
+    system.refresh_processes_specifics(wanted, true, kind.without_tasks());
     Some(system)
 }
 
@@ -285,7 +285,7 @@ fn wait_gone(system: &mut System, targets: &mut Vec<(Pid, u64)>, grace: Duration
     let deadline = Instant::now() + grace;
     loop {
         let pids: Vec<Pid> = targets.iter().map(|(pid, _)| *pid).collect();
-        let nothing = ProcessRefreshKind::nothing();
+        let nothing = ProcessRefreshKind::nothing().without_tasks();
         system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), true, nothing);
         targets.retain(|(pid, started)| {
             let process = system.process(*pid);
