@@ -6,7 +6,7 @@ use crate::key::{self, Bytes, Identity, Key, verify};
 use crate::pack::take;
 
 pub const NETWORK_LIMIT: usize = 25;
-pub const NETWORKS: usize = 25;
+pub const NETWORKS: usize = 10;
 pub const BURIED: usize = 8;
 pub const NAME_LIMIT: usize = 16;
 pub const PREFIX: u8 = 16;
