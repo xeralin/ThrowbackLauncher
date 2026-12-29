@@ -16,7 +16,7 @@ serde.workspace = true
 serde_json.workspace = true
 shlex = "2"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
-toml = { version = "0.8", features = ["preserve_order"] }
+toml = { version = "1", features = ["preserve_order"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier", "socks-proxy", "win-system-proxy"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
@@ -25,7 +25,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-lzma-rust2 = { version = "0.25", default-features = false, features = ["std", "optimization", "xz"] }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization", "xz"] }
 md-5 = "0.10"
 tar = { version = "0.4", default-features = false }
 
