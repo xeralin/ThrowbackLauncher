@@ -9,6 +9,7 @@ pub struct Build {
     pub hunt: Option<Hunt>,
     pub events: Option<Events>,
     pub watermark: Option<Watermark>,
+    pub quit: Option<Quit>,
 }
 
 const EMPTY: Build = Build {
@@ -20,6 +21,7 @@ const EMPTY: Build = Build {
     hunt: None,
     events: None,
     watermark: None,
+    quit: None,
 };
 
 pub struct Method {
@@ -200,5 +202,13 @@ pub enum Frame {
 pub enum Object {
     Pointer(u32),
     Inline { ready: u32, offset: u32 },
+}
+
+pub struct Quit {
+    pub key_slot: u32,
+    pub on_key: u32,
+    pub play_slot: u32,
+    pub play_blocks: u32,
+    pub moving: u32,
 }
 include!("../tables/interface.rs");

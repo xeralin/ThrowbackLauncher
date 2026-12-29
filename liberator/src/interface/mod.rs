@@ -8,6 +8,7 @@ mod gear;
 mod home;
 mod hunt;
 mod mem;
+mod quit;
 mod step;
 mod topbar;
 mod tree;
@@ -126,6 +127,7 @@ pub fn apply_patches() {
     if done {
         hunt::ready();
     }
+    quit::enable();
 }
 
 pub fn update_watermark() {

@@ -1351,6 +1351,13 @@ pub static BUILDS: &[Build] = &[
             backgrounds: &["snowball", "stadium_bg1", "stadium_bg2", "stadium_bg3", "stadium_bg4"],
             playlists: &["snowball"],
         }),
+        quit: Some(Quit {
+            key_slot: 0x56E17D8,
+            on_key: 0x45935F0,
+            play_slot: 0x5578668,
+            play_blocks: 0x243F730,
+            moving: 0x131C,
+        }),
         ..EMPTY
     },
     Build {
@@ -1408,6 +1415,13 @@ pub static BUILDS: &[Build] = &[
             gate: None,
             backgrounds: &["snowball", "stadium_bg1", "stadium_bg2", "stadium_bg3", "stadium_bg4"],
             playlists: &["snowball"],
+        }),
+        quit: Some(Quit {
+            key_slot: 0x5964C08,
+            on_key: 0x7EEC90,
+            play_slot: 0x553B928,
+            play_blocks: 0x3A6040,
+            moving: 0x131C,
         }),
         ..EMPTY
     },
@@ -1468,6 +1482,13 @@ pub static BUILDS: &[Build] = &[
             playlists: &["showdown", "doktorcurse"],
         }),
         watermark: Some(Watermark { frame: Frame::Method(Method { function: 0x1E13E20, slots: &[0x5849408] }), object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x58494B0, update: 0x1E14220 }),
+        quit: Some(Quit {
+            key_slot: 0x5C1E550,
+            on_key: 0x24C7120,
+            play_slot: 0x593A0F0,
+            play_blocks: 0x27D7F60,
+            moving: 0x12CC,
+        }),
         ..EMPTY
     },
     Build {
@@ -1527,6 +1548,13 @@ pub static BUILDS: &[Build] = &[
             playlists: &["showdown", "doktorcurse"],
         }),
         watermark: Some(Watermark { frame: Frame::Method(Method { function: 0x2C7460, slots: &[0x58C40F8] }), object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x58C41A0, update: 0x2C7CA0 }),
+        quit: Some(Quit {
+            key_slot: 0x5814FB0,
+            on_key: 0x4444E40,
+            play_slot: 0x5B0CB50,
+            play_blocks: 0x18E4F0,
+            moving: 0x12CC,
+        }),
         ..EMPTY
     },
     Build {
@@ -1586,6 +1614,13 @@ pub static BUILDS: &[Build] = &[
             playlists: &["quarantine"],
         }),
         watermark: Some(Watermark { frame: Frame::Method(Method { function: 0x2DEC290, slots: &[0x5359598] }), object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x5359040, update: 0x2DEC650 }),
+        quit: Some(Quit {
+            key_slot: 0x5341E40,
+            on_key: 0x262E890,
+            play_slot: 0x566D398,
+            play_blocks: 0x2717FA0,
+            moving: 0x12CC,
+        }),
         ..EMPTY
     },
     Build {
@@ -1645,6 +1680,13 @@ pub static BUILDS: &[Build] = &[
             playlists: &["quarantine"],
         }),
         watermark: Some(Watermark { frame: Frame::Method(Method { function: 0x23875F0, slots: &[0x56316D8] }), object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x5631180, update: 0x23879B0 }),
+        quit: Some(Quit {
+            key_slot: 0x5619840,
+            on_key: 0x2BFBCE0,
+            play_slot: 0x5439D98,
+            play_blocks: 0x1937330,
+            moving: 0x12CC,
+        }),
         ..EMPTY
     },
     Build {
@@ -1704,6 +1746,13 @@ pub static BUILDS: &[Build] = &[
             playlists: &["beret"],
         }),
         watermark: Some(Watermark { frame: Frame::Method(Method { function: 0x7120B0, slots: &[0x5333F28] }), object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x5333FD0, update: 0x7125D0 }),
+        quit: Some(Quit {
+            key_slot: 0x54F1F40,
+            on_key: 0x267D550,
+            play_slot: 0x54BD3D8,
+            play_blocks: 0x3350660,
+            moving: 0x12BC,
+        }),
         ..EMPTY
     },
     Build {
@@ -1763,6 +1812,13 @@ pub static BUILDS: &[Build] = &[
             playlists: &["beret"],
         }),
         watermark: Some(Watermark { frame: Frame::Method(Method { function: 0x1C4C190, slots: &[0x47B8388] }), object: Object::Inline { ready: 0xA, offset: 0x3C8 }, vtable: 0x47B8430, update: 0x1C4C4D0 }),
+        quit: Some(Quit {
+            key_slot: 0x49E55D0,
+            on_key: 0x2CDBC20,
+            play_slot: 0x46F7898,
+            play_blocks: 0xB63660,
+            moving: 0x12BC,
+        }),
         ..EMPTY
     },
     Build {
