@@ -1062,6 +1062,7 @@ mod host {
                 if self.cancel.wait(INSTALLER_POLL) {
                     setup.stop();
                     wineserver_stop(&self.env);
+                    let _ = fs::remove_dir_all(prefix(&self.paths));
                     return Ok(());
                 }
             };
@@ -2575,20 +2576,19 @@ exec sleep 600"#;
             let installer = paths.data_root.join("setup.exe");
             fs::write(&installer, "MZ").unwrap();
             let pid_file = prefix(&paths).join("installer.pid");
-            thread::scope(|scope| {
-                scope.spawn(|| {
-                    for _ in 0..2000 {
-                        if fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n')) {
-                            break;
-                        }
+            let pid = thread::scope(|scope| {
+                let stopper = scope.spawn(|| {
+                    let pid = (0..2000).find_map(|_| {
                         thread::sleep(Duration::from_millis(10));
-                    }
+                        let pid = fs::read_to_string(&pid_file).ok()?;
+                        pid.strip_suffix('\n')?.parse::<libc::pid_t>().ok()
+                    });
                     session.stop();
+                    pid.unwrap()
                 });
                 session.ensure_installed(Some(&installer)).unwrap();
+                stopper.join().unwrap()
             });
-            let pid = fs::read_to_string(&pid_file).unwrap();
-            let pid: libc::pid_t = pid.trim().parse().unwrap();
             assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
             assert!(log::take_recorded().is_empty());
             assert_eq!(
@@ -2599,7 +2599,7 @@ exec sleep 600"#;
                     "wineserver -w|:7|unset",
                 ]
             );
-            assert!(!is_installed(&paths));
+            assert!(!prefix(&paths).exists());
         }
 
         #[test]
